@@ -13,6 +13,7 @@ from vnpy.rpc import RpcClient
 gate = os.environ["GATE"]
 address = "tcp://" + os.environ["RPC_HOST"]
 rpc = RpcClient()
+rpc.subscribe_topic("heartbeat")
 rpc.start(address + ":4101", address + ":4102")
 try:
     snap = rpc.get_gateway_snapshot(gate, timeout=10000)

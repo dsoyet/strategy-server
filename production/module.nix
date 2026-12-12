@@ -33,6 +33,10 @@ in {
   users.groups.strategy-web = {};
   environment.etc."strategy-admin".source = admin;
   users.users = {
+    strategy-discovery = {
+      isSystemUser = true;
+      group = "strategy-view";
+    };
     strategy-web = {
       isSystemUser = true;
       group = "strategy-web";
@@ -59,14 +63,14 @@ in {
       environment = environment // { RPC_HOST = rpcHost; };
       serviceConfig = common // {
         Type = "oneshot";
-        DynamicUser = true;
+        User = "strategy-discovery";
         Group = "strategy-view";
-        RuntimeDirectory = "strategy-catalog";
+        RuntimeDirectory = "strategy-discovery";
         RuntimeDirectoryMode = "0750";
         RuntimeDirectoryPreserve = "yes";
-        WorkingDirectory = "/run/strategy-catalog";
+        WorkingDirectory = "/run/strategy-discovery";
         ExecStart = "${py} -B -P -u -m production.catalog";
-        TimeoutStartSec = 30;
+        TimeoutStartSec = 50;
         IPAddressDeny = "any";
         IPAddressAllow = rpcHost;
       };

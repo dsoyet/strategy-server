@@ -101,7 +101,7 @@ def validate(info, source, gateway):
     ).hexdigest()
 
 
-CATALOG = Path("/run/strategy-catalog/catalog.json")
+CATALOG = Path("/run/strategy-discovery/catalog.json")
 
 
 def catalog():
