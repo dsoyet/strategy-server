@@ -1,10 +1,29 @@
 """Multiplex one RoutedRpcGateway. Every symbol owns its lease and fresh quote."""
 
+from threading import TIMEOUT_MAX, Condition, Event, Thread
 from time import monotonic, time
 
 
+class StopEvent(Event):
+    """One signal for the running script, its IPC bridge and quote waiters."""
+
+    def __init__(self):
+        super().__init__()
+        self.changed = Condition()
+
+    def set(self):
+        super().set()
+        with self.changed:
+            self.changed.notify_all()
+
+
 class Markets:
-    def __init__(self, manifest, gateway, engine, stop, event, publish):
+    def __init__(self, manifest, gateway, engine, stop, event, publish, address):
+        self.address = address
+        self.changed = stop.changed
+        self.closed = Event()
+        self.pending = {}
+        self.thread = None
         self.gateway = gateway
         self.engine = engine
         self.gate = manifest["gateway"]
@@ -27,10 +46,84 @@ class Markets:
     def get_tick(self, symbol):
         if symbol not in self.limit:
             raise PermissionError("SYMBOL_FORBIDDEN")
-        tick = self.cache.get(symbol)
-        if tick and self.online and self.fresh(symbol, tick):
-            return tick
+        with self.changed:
+            tick = self.cache.get(symbol)
+            if tick and self.ready() and self.fresh(symbol, tick):
+                return tick
+            return None
+
+    def ready(self):
+        return self.online and self.gateway.remote_status["state"] == "READY"
+
+    def market_state(self):
+        with self.changed:
+            if not self.ready():
+                return dict.fromkeys(self.symbols, "offline")
+            return {
+                s: "live"
+                if self.get_tick(s)
+                else "stale"
+                if s in self.leases
+                else "unavailable"
+                for s in self.symbols
+            }
+
+    def on_tick(self, event):
+        self.offer(event.data)
+
+    def offer(self, tick):
+        # The EventEngine must never wait for an RPC or a disk write.
+        if not tick or tick.vt_symbol not in self.limit:
+            return
+        symbol = tick.vt_symbol
+        with self.changed:
+            if (
+                self.closed.is_set()
+                or not self.ready()
+                or symbol not in self.leases
+                or not self.fresh(symbol, tick)
+                or tick.datetime.timestamp() <= self.last.get(symbol, 0)
+            ):
+                return
+            self.last[symbol] = tick.datetime.timestamp()
+            self.cache[symbol] = tick
+            # Bound backlog to one latest tick per symbol. Replacing a hot
+            # symbol retains its queue position so quieter legs cannot starve.
+            self.pending[symbol] = tick
+            self.changed.notify_all()
+
+    def wait_quote(self, timeout=1.0):
+        if type(timeout) not in (int, float) or not 0 <= timeout <= TIMEOUT_MAX:
+            raise ValueError("invalid quote timeout")
+        return self._next(monotonic() + timeout)
+
+    def _next(self, deadline):
+        with self.changed:
+            if (
+                self.thread is None
+                and not self.closed.is_set()
+                and not self.stop.is_set()
+            ):
+                from vnpy.trader.event import EVENT_TICK
+
+                self.engine.event_engine.register(EVENT_TICK, self.on_tick)
+                self.thread = Thread(target=self.maintain, name="market-leases")
+                self.thread.start()
+            while not self.stop.is_set() and not self.closed.is_set():
+                while self.pending:
+                    symbol = next(iter(self.pending))
+                    tick = self.pending.pop(symbol)
+                    if self.get_tick(symbol) is tick:
+                        return tick
+                remaining = None if deadline is None else deadline - monotonic()
+                if remaining is not None and remaining <= 0:
+                    return None
+                self.changed.wait(remaining)
         return None
+
+    def quotes(self):
+        while (tick := self._next(None)) is not None:
+            yield tick
 
     def fresh(self, symbol, tick):
         return bool(
@@ -50,10 +143,19 @@ class Markets:
                 self.event(symbol + " 释放未确认")
             elif symbol not in self.leases:
                 self.event(symbol + " 租约释放 " + reply["upstream"])
-        except Exception:
+        except Exception:  # noqa: BLE001 - continue releasing other leases on driver errors
             self.event(symbol + " 释放未确认，等待超时")
 
     def close(self):
+        with self.changed:
+            self.closed.set()
+            self.changed.notify_all()
+        if self.thread:
+            from vnpy.trader.event import EVENT_TICK
+
+            self.engine.event_engine.unregister(EVENT_TICK, self.on_tick)
+            self.thread.join()
+        self.online = False
         for symbol in list(self.leases):
             self.release(symbol, self.leases.pop(symbol))
 
@@ -75,12 +177,18 @@ class Markets:
                     )
                 ):
                     raise
-                self.cache.pop(symbol, None)
+                with self.changed:
+                    self.cache.pop(symbol, None)
+                    self.pending.pop(symbol, None)
+                    self.leases.pop(symbol, None)
                 self.renew[symbol] = now + 3
                 if old:
-                    self.release(symbol, self.leases.pop(symbol))
-                return "unavailable", None
-            self.leases[symbol] = lease["lease_id"]
+                    self.release(symbol, old)
+                return
+            with self.changed:
+                self.leases[symbol] = lease["lease_id"]
+            # Pick up any initial snapshot that preceded the lease response.
+            self.offer(self.engine.get_tick(symbol))
             self.renew[symbol] = now + lease["idle_seconds"] / 2
             if old:
                 self.release(symbol, old)
@@ -89,36 +197,21 @@ class Markets:
                     self.renewed.add(symbol)
             else:
                 self.event(symbol + " 行情租约已取得")
-        if symbol not in self.leases:
-            return "unavailable", None
-        tick = self.engine.get_tick(symbol)
-        if self.fresh(symbol, tick) and tick.datetime.timestamp() > self.last.get(
-            symbol, 0
-        ):
-            self.last[symbol] = tick.datetime.timestamp()
-            self.cache[symbol] = tick
-            return "live", tick
-        if self.get_tick(symbol):
-            return "live", None
-        self.cache.pop(symbol, None)
-        return "stale", None
 
     def poll(self):
-        states = {}
-        changed = []
         for symbol in self.symbols:
-            if self.stop.is_set():
-                return []
-            state, tick = self.sample(symbol)
-            states[symbol] = state
-            if tick:
-                changed.append(tick)
+            if self.stop.is_set() or self.closed.is_set():
+                return
+            self.sample(symbol)
+        states = self.market_state()
         if self.states != states or self.view_renewed != self.renewed:
             self.states = states
             self.view_renewed = self.renewed.copy()
-            fields = dict(
-                markets=dict(states), rpc=True, renewed=len(self.renewed) == len(states)
-            )
+            fields = {
+                "markets": dict(states),
+                "rpc": True,
+                "renewed": len(self.renewed) == len(states),
+            }
             stale = [s for s, state in states.items() if state != "live"]
             if stale:
                 fields.update(
@@ -132,11 +225,10 @@ class Markets:
             else:
                 fields.update(fault=None)
             self.publish(**fields)
-        return changed
 
-    def quotes(self, address):
-        self.view_renewed = set()
-        while not self.stop.is_set():
+    def maintain(self):
+        address = self.address
+        while not self.stop.is_set() and not self.closed.is_set():
             try:
                 if not self.online:
                     if hasattr(self.gateway, "connection_setting"):
@@ -152,15 +244,16 @@ class Markets:
                     self.online = True
                 if self.gateway.remote_status["state"] != "READY":
                     raise ConnectionError()
-                for tick in self.poll():
-                    if not self.stop.is_set() and self.get_tick(tick.vt_symbol) is tick:
-                        yield tick
-                self.stop.wait(0.25)
-            except Exception as exc:
+                self.poll()
+                self.closed.wait(0.25)
+            except Exception as exc:  # noqa: BLE001 - the feed must recover independently of the script
                 if self.online or not self.states:
                     self.event("连接或租约中断 " + type(exc).__name__)
-                self.online = False
-                self.states = dict.fromkeys(self.symbols, "offline")
+                with self.changed:
+                    self.online = False
+                    self.cache.clear()
+                    self.pending.clear()
+                    self.states = dict.fromkeys(self.symbols, "offline")
                 self.publish(
                     rpc=False,
                     markets=self.states.copy(),
@@ -171,6 +264,5 @@ class Markets:
                     series=[],
                     table=None,
                 )
-                self.cache.clear()
                 self.renew.clear()
-                self.stop.wait(3)
+                self.closed.wait(3)

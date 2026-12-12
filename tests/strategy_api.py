@@ -33,6 +33,18 @@ class Fixture:
     def quotes(self):
         return self.stream
 
+    def wait_quote(self, timeout=1.0):
+        current = next(self.stream, None)
+        if current is None:
+            self.stopping.wait(timeout)
+        return current
+
+    def market_state(self):
+        return {s: "live" for s in self.cache}
+
+    def get_all_accounts(self):
+        return ()
+
     def feed(self):
         for i, p in enumerate(self.prices):
             s, p = p if isinstance(p, tuple) else ("A.LOCAL", p)
@@ -98,6 +110,7 @@ paths = [
     [11, 12, 14, 13, 13],
     [9, ("B.LOCAL", 10), 10, 10],
     list(range(1, 66)),
+    [8, 9],
 ]
 sources = re.findall(
     r"```python\n(.*?)```", (root / "STRATEGY_API.md").read_text(encoding="utf8"), re.S
@@ -144,6 +157,10 @@ for i, (source, prices) in enumerate(zip(sources, paths, strict=True), 1):
         else:
             scope["run"](fixture)
         assert fixture.ui_rows[-1]["series"] and fixture.events
+        if i == 7:
+            assert fixture.ui_rows[-1]["stage"] == "到期" and len(fixture.ui_rows) >= 2
+            assert fixture.ui_rows[-1]["series"][0][1] == [8, 9]
+            assert fixture.events == ["观察期结束"]
     print(i, "passed")
 
 

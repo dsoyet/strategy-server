@@ -88,6 +88,8 @@ in {
         StateDirectoryMode = "0711";
         WorkingDirectory = "/var/lib/strategy-runs/%i";
         ExecStart = "${py} -B -P -u -m production.runner %i";
+        # Let the trusted parent wake the child through its JSON pipe first.
+        KillMode = "mixed";
         TimeoutStopSec = 55;
         Restart = "no";
         IPAddressDeny = "any";

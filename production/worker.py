@@ -1,5 +1,6 @@
 """Isolated CPython child. Run with -I -S, empty environment and JSON pipes."""
 
+from _thread import TIMEOUT_MAX
 import collections
 import ctypes as c
 import datetime
@@ -104,6 +105,11 @@ class Observer:
     def quotes(self):
         while row := call("next"):
             yield tick(row)
+
+    def wait_quote(self, timeout=1.0):
+        if type(timeout) not in (int, float) or not 0 <= timeout <= TIMEOUT_MAX:
+            raise ValueError("invalid quote timeout")
+        return tick(call("wait", timeout))
 
     def get_tick(self, symbol):
         return tick(call("tick", symbol))

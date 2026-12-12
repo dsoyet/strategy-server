@@ -34,9 +34,9 @@ if (
     != manifest["version"]
 ):
     raise RuntimeError("version mismatch")
-from production.markets import Markets
+from production.markets import Markets, StopEvent
 
-stop = threading.Event()
+stop = StopEvent()
 signal.signal(signal.SIGTERM, lambda *_: stop.set())
 db = sqlite3.connect(
     home / "history.sqlite", isolation_level=None, check_same_thread=False
@@ -116,7 +116,7 @@ def run():
     main = MainEngine()
     gateway = add_remote(main, gate)
     engine = main.add_app(ScriptTraderApp)
-    book = Markets(manifest, gateway, engine, stop, event, publish)
+    book = Markets(manifest, gateway, engine, stop, event, publish, address)
 
     def ui(**changes):
         if changes.keys() - {
@@ -139,11 +139,12 @@ def run():
             a for a in engine.get_all_accounts() or () if a.gateway_name == gate
         )
 
-    stream = book.quotes(address)
+    stream = book.quotes()
     engine.observer = SimpleNamespace(
         quotes=lambda: stream,
+        wait_quote=book.wait_quote,
         get_tick=book.get_tick,
-        market_state=lambda: book.states.copy(),
+        market_state=book.market_state,
         ui=ui,
         event=event,
         get_all_accounts=accounts,

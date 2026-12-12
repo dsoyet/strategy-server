@@ -75,6 +75,8 @@ def quote(tick):
 def dispatch(api, method, arg):
     if method == "stop":
         return api.stopping.is_set()
+    if method == "wait":
+        return quote(api.wait_quote(arg))
     if method == "next":
         return quote(next(api.quotes(), None))
     if method == "tick":

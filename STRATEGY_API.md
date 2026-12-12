@@ -37,14 +37,17 @@ Web 子进程运行 CPython 3.13 隔离模式。支持本文件使用的标准�
 | 调用 | 返回值与边界 | 异常与权限 |
 | --- | --- | --- |
 | quotes() | 阻塞迭代器，首次迭代按声明订阅，每次给一个新鲜 tick，按 vt_symbol 分派。复用同一流，停止时结束。没有新报价不会执行循环体 | market.read。行情中断由运行时清缓存、重连和重取租约，等待期间无占位 tick |
+| wait_quote(timeout=1.0) | 接受秒数 int 或 float，必须非负、有限且不超过 Python 平台等待上限，0 仅消费已就绪的报价。首次调用启动共享订阅，返回任一声明合约的新鲜 tick，超时或停止返回 None。默认 1 秒，停止用 stopping.is_set() 区分 | market.read。负值、布尔值、None、非数值、非有限或超出上限抛 ValueError。隔离进程传输和调度可能产生少量延迟 |
 | get_tick(vt_symbol: str) | 最新有效 tick，未订阅成功、缺失、断线或过期返回 None。不触发新订阅 | market.read，未声明合约抛 PermissionError |
-| market_state() | dict[str,str]。初始可为空，每腿 live、stale、offline 或 unavailable。代表最近轮询结果，用前仍检查 get_tick | market.read，无额外业务异常 |
+| market_state() | dict[str,str]。初始可为空，每腿 live、stale、offline 或 unavailable。按当前连接、租约及缓存时效判断，用前仍检查 get_tick | market.read，无额外业务异常 |
 | get_all_accounts() | Web 返回对象元组，每项有 gateway_name、accountid、balance、available。首次行情同步前可为空，空不代表余额为零。无逐账户筛选或新鲜度保证 | 另需 account.read，否则 PermissionError。实验模式改用 read |
 | stopping.is_set() | bool，是否正在停止。长计算应分段检查，及时 return | 基础权限，无额外业务异常 |
 | ui(**fields) | None，局部合并显示字段，格式见下。旧值保留，显式传空列表清除 | 基础权限。非法字段、形状、非有限数、不可序列化内容或过长消息可能使本次运行失败 |
 | event(text: str) | None，记录带时间事件并更新最近动态和运行日志，最多 512 字符。仅记录关键变化 | 基础权限，Web 非字符串或过长抛 PermissionError |
 
-Web tick 为属性对象，含 vt_symbol、带时区 datetime、last_price、volume、open_interest、bid_price_1、ask_price_1、bid_volume_1、ask_volume_1。价格数量单位由上游合约决定。volume 不保证为单笔量。盘口用前检查正数及买一不高于卖一。有效性要求网关和合约匹配、最新价大于零、行情年龄大于等于零且小于该腿阈值。按时间戳去重和采样，不能假设收到每笔成交。组合必须同时检查每腿有效性和时间差。长时间无行情时，策略不能依靠下一笔 tick 做定时清理。
+Web tick 为属性对象，含 vt_symbol、带时区 datetime、last_price、volume、open_interest、bid_price_1、ask_price_1、bid_volume_1、ask_volume_1。价格数量单位由上游合约决定。volume 不保证为单笔量。盘口用前检查正数及买一不高于卖一。有效性要求网关和合约匹配、最新价大于零、行情年龄大于等于零且小于该腿阈值。按时间戳去重和采样，不能假设收到每笔成交。组合必须同时检查每腿有效性和时间差。长时间无行情时，用 wait_quote 做定时检查。
+
+quotes() 与 wait_quote() 共用一个消费位置、每合约一份租约和缓存。切换接口不会再次消费同一报价。首次调用 wait_quote 或首次迭代 quotes 会启动后台连接，建立连接、续租或重连的耗时不会延长等待期限。通过本地推送事件唤醒，超时不发起额外行情 RPC。每个合约最多保留一条待消费的最新有效报价。get_tick 读取缓存不消费事件。超时按单调时钟计算，行情时效仍按行情时间戳判断。
 
 ## 声明式 UI
 
@@ -318,6 +321,58 @@ def run(engine):
                   series=[["短均线", list(short_line)], ["长均线", list(long_line)]],
                   metrics=[["短均线", short_line[-1]], ["长均线", long_line[-1]]])
 ```
+
+<a id="wait-quote"></a>
+
+## 完整示例 7 · 行情与时间混合驱动（Web 只读）
+
+报价到达时更新窗口，按单调时钟每秒刷新面板，运行 3 秒后自然退出。无行情也会刷新，持续有行情也不会把截止时间向后推。只需要观察价格时可删除账户查询和 account.read 声明。
+
+```python
+from collections import deque
+from time import monotonic
+
+STRATEGY = {"name": "限时行情观察", "gateway": "LAB", "symbol": "A.LOCAL",
+            "permissions": ["market.read", "account.read"]}
+PARAMS = {"period": 1.0, "duration": 3.0}
+
+def run(engine):
+    period, duration = PARAMS["period"], PARAMS["duration"]
+    if not (0 < period <= duration):
+        raise ValueError("请检查刷新间隔与运行期限")
+    symbol = STRATEGY["symbol"]
+    values = deque(maxlen=60)
+    start = monotonic()
+    finish, due = start + duration, start + period
+    while not engine.stopping.is_set():
+        timeout = max(0.0, min(due, finish) - monotonic())
+        tick = engine.wait_quote(timeout=timeout)
+        if engine.stopping.is_set():
+            return
+        now = monotonic()
+        if tick is not None:
+            values.append(tick.last_price)
+        if now >= due or now >= finish:
+            current = engine.get_tick(symbol)
+            state = engine.market_state().get(symbol, "offline")
+            accounts = engine.get_all_accounts()
+            engine.ui(stage="到期" if now >= finish else "定时检查",
+                      message=f"{symbol} · {state} · 剩余 {max(0, finish-now):.1f} 秒",
+                      metrics=[["最新价", current.last_price if current else "暂无有效报价"],
+                               ["账户快照", "可见" if accounts else "待确认"]],
+                      series=[["已采样价格", list(values)]] if values else [])
+            due += (int((now - due) // period) + 1) * period
+        if now >= finish:
+            engine.event("观察期结束")
+            return
+```
+
+### 时间与交易状态
+
+- 超时表示本次没有取得新报价，不代表断线、撤单、成交或行情一定过期。检查 market_state 与 get_tick。不要将缓存重复计作新报价。
+- 定时逻辑放在每次返回后，不能仅写在 tick 为 None 的分支。按最早任务截止时间计算等待上限。每次只执行一次已到期任务，跳过错过的刷新周期。耗时调用本身不会被 wait_quote 抢占。停止时先退出，避免触发新的业务动作。
+- 运行时长、订单等待、组合腿等待使用 monotonic。指定时刻和临近收盘限制需使用用户核实的交易日历及带时区时刻，定期重新比较当前时间，每次建仓前再次检查。不能通过无行情推断休市。
+- 仅限独立授权的实验环境，可在到期分支调用 read 查询持仓和委托，按各腿的原请求 ID 调用 operation。超时不自动补单、撤单或反向交易。部分成交或未知结果先冻结关联动作并核对敞口。Web 无上述交易权限。
 
 ## 维护约定
 

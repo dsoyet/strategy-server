@@ -6,7 +6,6 @@ from pathlib import Path
 import socket
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
 from datetime import datetime, UTC
@@ -17,7 +16,7 @@ sys.path[:0] = [
     str(ROOT / ".venv/script"),
     str(ROOT.parent / "trading-server/src"),
 ]
-from production.markets import Markets
+from production.markets import Markets, StopEvent
 from trading_server.bootstrap import prepare
 
 
@@ -71,7 +70,7 @@ def experiment(folder):
     )
     server = Runtime(load(path))
     main = None
-    stop = Event()
+    stop = StopEvent()
     book = None
     try:
         gate = server.main.gateways["TEST"]
@@ -102,15 +101,20 @@ def experiment(folder):
             stop,
             print,
             view.update,
+            "unused",
         )
         book.online = True
         values = {}
         engine.observer = SimpleNamespace(
-            quotes=lambda: book.quotes("unused"), ui=values.update
+            quotes=book.quotes, wait_quote=book.wait_quote, ui=values.update
         )
         script = folder / "program.py"
         script.write_text(
-            "def run(engine):\n    for tick in engine.quotes():\n        engine.ui(**{tick.vt_symbol: tick.last_price})\n"
+            "def run(engine):\n"
+            "    first = engine.wait_quote(timeout=5)\n"
+            "    engine.ui(**{first.vt_symbol: first.last_price})\n"
+            "    for tick in engine.quotes():\n"
+            "        engine.ui(**{tick.vt_symbol: tick.last_price})\n"
         )
         sys.path.insert(0, str(folder))
         engine.start_strategy(str(ROOT / "production/bridge.py"))
