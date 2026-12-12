@@ -4,7 +4,7 @@
 
 纯行情驱动使用 `engine.quotes()`。需要休市唤醒、定期检查或按时退出时，使用 `engine.wait_quote(timeout=1.0)`，参见 [混合驱动示例](STRATEGY_API.md#wait-quote)。
 
-在目标区域点击「新建策略」，通过「区域能力」核对网关与合约，粘贴带 STRATEGY 的 Python 3.13 源码。保存后保持停止，手动启动才运行。停止后可编辑源码。交易声明在详情页按次审核，生产报撤开关仍关闭。见[交易声明和授权流程](STRATEGY_API.md#approval)。CLI 方式见下文。
+在目标区域点击「新建策略」，通过「区域能力」核对网关与合约，粘贴带 STRATEGY 的 Python 3.13 源码。保存后保持停止，手动启动才运行。停止后可编辑源码。交易声明在详情页按次审核，生产执行已开启，授权后可真实报撤。见[交易声明和授权流程](STRATEGY_API.md#approval)。CLI 方式见下文。
 
 个人策略管理 · 已验收的 [UI 基线](https://github.com/dsoyet/strategy-server/tree/ui-v1) 与 [Phase 2 隔离实验](PHASE2.md)。[架构调查](RESEARCH.md) · [界面规范](AGENTS.md) · [模拟声明](web/scenarios.js)
 

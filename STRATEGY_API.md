@@ -7,14 +7,14 @@
 | 已上线 Web | 静态声明、单网关多合约、行情、可选网关账户快照、声明式 UI、自定义状态、事件、停止 |
 | 已实现 | Web 可按区域目录静态保存交易声明，默认停止。保存与运行分离 |
 | 已接入生产 | 现有会话内审核、限定本次运行的 Strategy v1 通道、撤权。授权后可按声明查询和核对 |
-| 仅隔离验证 | 委托提交、成交及撤销。生产执行关闭，尚未实盘验收 |
+| 实盘执行已开启 | 两区五个网关。本人按次授权后可真实报撤，无逐笔确认。实际成交和撤单尚待本人验收 |
 | 尚未支持 | 跨网关单实例、原子多腿单、修改委托、历史回放、任意依赖、脚本私有文件和任意数据库访问 |
 
 ## 给生成代码的 AI
 
-1. 在目标区域使用本人登录的「新建策略 → 区域能力」或同源 GET /strategy/api/capabilities。返回 JSON，gateway 是当前接入的网关，symbols 为真实 vt_symbol 列表，accounts 为当前可见快照的 accountid 列表，state 是上游状态，at 为 Unix 秒，permissions、order_types 和 trading 表示此 Web 入口的有效能力。401 需登录，503 表示目录不可用。目录约三分钟刷新，超过十分钟拒绝。只代表当前接入范围，不保证实时可交易。两个区域分别查询。
+1. 在目标区域使用本人登录的「新建策略 → 区域能力」或同源 GET /strategy/api/capabilities。返回 JSON。按目标网关读取 gateways[网关名]，顶层兼容字段只代表默认网关。每个实例只选同区域一个网关，所有标识和权限必须取自同一条记录。gateway 是声明值，symbols 为真实 vt_symbol 列表，accounts 为当前可见快照的 accountid 列表，state 是上游状态，at 为 Unix 秒，execution_enabled 是策略执行开关，order_types 是适配器能力，trading 和 permissions 反映本次快照的可用性。仅当 execution_enabled 和 trading 均为 true、state 为 READY、declaration 存在且目标合约在 symbols 内，才生成实盘委托逻辑。401 需登录，503 表示目录不可用。目录约三分钟刷新，超过十分钟拒绝。只代表当前接入范围，不保证实时可交易。两个区域分别查询。
 2. 无法访问时请用户提供该区域返回的网关、目标合约和允许权限。无需密码、Cookie、证书或账户余额。不要猜测、拼接或照搬示例标识。找不到目标就说明缺少什么。账户快照 ID 不能推导交易账户。实验环境须另外取得测试服务实际返回的交易账户、网关能力、合约精度和本次批准范围。trading 为 false 或 order_types 为空时默认只生成只读程序。仅用户明确要求交易草稿或隔离测试时按下文处理。
-3. 信息齐全时输出一个完整 Python 源文件，替换所有示例标识。无需附加 JSON、安装命令、HTML、JavaScript 或用户手动拼接的片段。优先最小权限。交易草稿须明确标注生产报撤关闭，不能冒充已成交。用户明确要求隔离实验时才使用实验 API。
+3. 信息齐全时输出一个完整 Python 源文件，替换所有示例标识。无需附加 JSON、安装命令、HTML、JavaScript 或用户手动拼接的片段。优先最小权限。仅当用户明确要求交易时申请报撤权限。提示授权后可能真实成交。不要将 LAB 示例直接用作实盘策略。
 
 ## 文件和生命周期
 
@@ -24,7 +24,7 @@
 | --- | --- |
 | name | 必填，去除两端空白后 1–40 字符 |
 | gateway | 必填，精确匹配当前网关 |
-| symbol 或 symbols | 二选一。单个字符串或非空、不重复的字符串列表。合约代码含字母数字、下划线或短横线，点后为大写交易所标识和数字。以目录为准 |
+| symbol 或 symbols | 二选一。单个字符串或非空、不重复的字符串列表。从该网关 symbols 原样选择，须匹配 `[A-Za-z0-9_-]+\.[A-Z0-9]+`。目录可能包含当前校验器不支持的标识，不得自行转写或改名 |
 | permissions | 非重复字符串列表，必含 market.read。普通只读可再选 account.read 读取网关账户快照。交易声明另见下文 |
 | stale_seconds | 可选，合约到正整数秒的映射，只能包含已声明合约，缺省为 3 |
 
@@ -148,13 +148,13 @@ def run(engine):
 
 ## 交易声明和授权流程
 
-1. 先查询区域能力。declaration.account 是当时可核验的交易账户标识，区别于 accounts 快照列表。declaration.kind、types、sides 是声明可选范围。缺失、过期或网关未就绪时不生成交易声明。生产 trading=false 时可审核启动，禁止真实报撤。普通只读程序不填 account 和 rules。
+1. 先查询区域能力。declaration.account 是当时可核验的交易账户标识，区别于 accounts 快照列表。declaration.kind、types、sides 是声明可选范围。缺失、过期或网关未就绪时不生成交易声明。trading=false 时不要生成实盘程序。普通只读程序不填 account 和 rules。
 2. 单文件 STRATEGY 增加 account、permissions 和按合约定义的 rules。仅申请使用的读取权限。允许撤销自身委托时须同时声明 cancel 和 submit。每笔数量和累计上限按合约声明，无统一额度。示例 9 展示完整结构。
 3. 保存后在详情点「审核并运行」。运行器注册源码及本次公钥，最多等待 10 分钟。复用当前登录会话，核对源码、实例、依赖、账户、合约与风险范围，填写正整数分钟，点「授权并运行」。Trading Server 核验后脚本才执行。在详情可撤销授权。拒绝、过期、主动撤权、失联均停止相关操作，不自动撤单或平仓。
 4. 每次全新启动、修改源码、恢复运行都需新授权。恢复时另需 position.read、order.read、trade.read，按自定义状态章节重新核实真实持仓、活动委托、成交和历史未决意图。未确认结果不得自动重发。
-5. 生产执行开关独立于本次授权。关闭时 submit、cancel 将被服务端拒绝，禁止自动重试。当前 Web 声明只支持 Binance 现货 LONG:NONE / SHORT:NONE 和 QMT LONG:OPEN / SHORT:CLOSE，均仅 LIMIT，标识以区域目录为准。不得借用普通 RPC、MCP 或其他实例的权限。
+5. 生产执行开关独立于本次授权。关闭时 submit、cancel 将被服务端拒绝，禁止自动重试。新加坡覆盖 Binance Spot、Binance Portfolio 和 IBKR，上海覆盖 QMT 和 CTP。实际可用范围见该区域网关记录和下表。不得借用普通 RPC、MCP 或其他实例的权限。
 
-## Strategy v1 API · 生产报撤关闭
+## Strategy v1 API · 授权后实盘执行
 
 Web 运行器提供隔离的 engine。声明额外包含 account 和可选 rules，保存时自动生成 manifest.json。仅当 Web 区域目录提供 declaration 时可按其 account、types、sides 和已有 symbols 静态保存交易脚本。声明不产生授权。受信服务另行审核运行 ID、公钥、实例、源码与依赖摘要、区域、账户、合约、权限、风险和失效时间。新运行须重新审核。
 
@@ -170,10 +170,10 @@ Web 运行器提供隔离的 engine。声明额外包含 account 和可选 rules
 | 国内 QMT | LIMIT，DAY | 买入 LONG:OPEN，卖出 SHORT:CLOSE，双标志 False，遵守可卖量、整手和价格规则 |
 | 国内 CTP | LIMIT，DAY | OPEN、CLOSE、CLOSETODAY、CLOSEYESTERDAY，按交易所及持仓区分，双标志 False |
 | Binance Spot | LIMIT，GTC | NONE，双标志 False |
-| IB | LIMIT，DAY 或 GTC | NONE，双标志 False |
+| IBKR | LIMIT，DAY 或 GTC | NONE，双标志 False |
 | Binance Portfolio | LIMIT，GTC 或 GTX。MARKET 时 price 和 time_in_force 均为 None | OPEN 或 CLOSE，reduce_only 仅 CLOSE 为 True，post_only 仅 GTX 为 True。市价无成交价保证 |
 
-表为实验适配器上限，不能充当区域授权。所有授权调用在授权失效、账户变化或拒绝时可能抛 PermissionError，通信可能抛 OSError、TimeoutError 或 ValueError，不能把异常等同于未执行。
+表为现有策略适配器上限，不能充当区域授权。所有授权调用在授权失效、账户变化或拒绝时可能抛 PermissionError，通信可能抛 OSError、TimeoutError 或 ValueError，不能把异常等同于未执行。
 
 意图 ID 为运行内唯一、1–96 位字母数字、下划线或短横线。同 ID 同内容只查历史，冲突拒绝。结果含 state 和内部 request_id，可带 vt_orderid 等原生证据。PENDING、ACCEPTED 不表示成交。PARTIALLY_FILLED 通过 orders 的 traded 和 trades 的成交 ID 去重核对，未成交部分仍可能活动。FILLED、CANCELLED、REJECTED 为终态，撤单后也要核对已成交量。UNKNOWN、超时、断线和未知状态立即冻结相关动作，只允许查询原 ID 并对照原生记录。绝不换 ID 重发。行情连接自动恢复不代表交易状态恢复。重启后不自动重放，必须独立对账。
 
