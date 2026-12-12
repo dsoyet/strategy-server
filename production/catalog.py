@@ -10,6 +10,18 @@ from trading_server.bootstrap import prepare
 prepare(Path.cwd())
 from vnpy.rpc import RpcClient
 
+
+def publish_status(connected, gateways, execution):
+    # Keep health independent of the much larger contract list and its validity.
+    tmp = Path("status.tmp")
+    tmp.write_text(
+        json.dumps(
+            dict(at=time.time(), rpc=connected, gateways=gateways, execution=execution)
+        )
+    )
+    tmp.replace("status.json")
+
+
 gate = os.environ["GATE"]
 address = "tcp://" + os.environ["RPC_HOST"]
 rpc = RpcClient()
@@ -17,7 +29,17 @@ rpc.subscribe_topic("heartbeat")
 rpc.start(address + ":4101", address + ":4102")
 try:
     rows = {}
-    server = rpc.get_server_status(timeout=7000)
+    try:
+        server = rpc.get_server_status(timeout=7000)
+    except Exception:
+        try:
+            names = json.loads(Path("status.json").read_bytes())["gateways"]
+        except (OSError, ValueError, KeyError):
+            names = []
+        publish_status(False, dict.fromkeys(names, "UNKNOWN"), None)
+        raise
+    states = {name: row["state"] for name, row in server["gateways"].items()}
+    switches = set()
     for name, observed in server["gateways"].items():
         if not observed["enabled"]:
             continue
@@ -38,7 +60,10 @@ try:
         except Exception:  # A disconnected gateway must not hide other gateways.
             continue
         status = snap["status"]
+        states[name] = status["state"]
         policy = status.get("strategy", {})
+        if type(policy.get("execution_enabled")) is bool:
+            switches.add(policy["execution_enabled"])
         row.update(
             state=status["state"],
             symbols=sorted(
@@ -72,6 +97,9 @@ try:
             ):
                 row["trading"] = True
                 row["permissions"] += ["submit", "cancel"]
+    publish_status(
+        server["rpc_active"], states, switches.pop() if len(switches) == 1 else None
+    )
     data = dict(rows[gate], gateways=rows, at=time.time())
     Path("catalog.tmp").write_text(json.dumps(data))
     Path("catalog.tmp").replace("catalog.json")

@@ -14,7 +14,7 @@ html = (
         '<script src="scenarios.js"></script>',
         "<script>window.managed=window.production=true</script>",
     )
-    .replace("模拟数据", "只读 · 实盘未授权")
+    .replace("模拟数据", "生产环境")
 )
 
 with sync_playwright() as pw:
@@ -39,18 +39,31 @@ with sync_playwright() as pw:
                 route.abort()
 
         live = []
+        snapshot = dict(
+            items=[],
+            version="生产环境",
+            services=dict(
+                rpc=True,
+                execution=True,
+                gateways={
+                    "TEST": "READY",
+                    "SECOND": "CONNECTING",
+                    "THIRD": "DISCONNECTED",
+                },
+            ),
+        )
 
         def stream(socket):
             live.append(socket)
             sockets.append(socket.url)
-            socket.send('{"items":[],"gateway":"TEST","version":"只读 · 实盘未授权"}')
+            socket.send(json.dumps(snapshot))
 
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.route("**/*", serve)
         page.route_web_socket("**/*", stream)
         page.goto(origin)
         expect(page.locator("main")).to_contain_text("当前分类没有策略")
-        expect(page.locator(".demo")).to_have_text("只读 · 实盘未授权")
+        expect(page.locator(".demo")).to_have_text("生产环境")
         page.get_by_text("新建策略").click()
         area = page.locator("textarea")
         area.fill("def run(engine): pass")
@@ -60,7 +73,47 @@ with sync_playwright() as pw:
         page.get_by_text("系统状态", exact=True).first.click()
         expect(page.locator("main")).to_contain_text("无运行进程")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        assert "SIM_A" not in page.locator("body").inner_text()
+        body = page.locator("body").inner_text()
+        assert all(t not in body for t in ("SIM_A", "待启动", "未授权"))
+
+        def status(label, expected):
+            expect(
+                page.locator("tr")
+                .filter(has=page.get_by_text(label, exact=True))
+                .locator("td")
+                .last
+            ).to_have_text(expected)
+
+        status("Trading Server RPC", "已连接")
+        status("Gateway · TEST", "已就绪")
+        status("Gateway · SECOND", "连接中")
+        status("Gateway · THIRD", "已断开")
+        status("行情", "无订阅")
+        status("Web / Manager", "运行正常")
+        status("生产实盘执行", "已开启")
+        live[0].send(
+            json.dumps(
+                dict(
+                    snapshot,
+                    services=dict(rpc=False, execution=False),
+                    items=[
+                        dict(
+                            alive=True,
+                            id="test",
+                            name="test",
+                            metrics=[],
+                            markets={"X": "live"},
+                        )
+                    ],
+                )
+            )
+        )
+        status("行情", "正常")
+        status("Trading Server RPC", "连接中断")
+        status("生产实盘执行", "已关闭")
+        live[0].send(json.dumps(dict(snapshot, services={})))
+        status("Trading Server RPC", "未知")
+        status("生产实盘执行", "未知")
         assert set(requests) == {
             origin,
             origin + "app.js",

@@ -110,7 +110,7 @@ async def home(request: Request):
             '<script src="scenarios.js"></script>',
             "<script>window.managed=window.production=true</script>",
         )
-        .replace("模拟数据", "只读 · 实盘未授权")
+        .replace("模拟数据", "生产环境")
     )
 
 
@@ -195,6 +195,22 @@ async def static(asset: str, request: Request):
     return FileResponse(web / asset)
 
 
+status_file = Path("/run/strategy-discovery/status.json")
+
+
+def service_status():
+    try:
+        data = json.loads(status_file.read_bytes())
+        if not isinstance(data["gateways"], dict):
+            return {}
+        # Three-minute catalog interval plus its service timeout and timer jitter.
+        if not 0 <= time.time() - data["at"] < 240:
+            return {"gateways": dict.fromkeys(data["gateways"], "UNKNOWN")}
+        return data
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
 def snapshot():
     items = []
     entries = [p for p in sorted(config.iterdir()) if valid(p.name) and p.is_symlink()]
@@ -253,7 +269,6 @@ def snapshot():
         mode = "只读"
         if "account" in manifest:
             mode = "策略交易" if "submit" in manifest["permissions"] else "只读"
-            mode += " · " + (data.get("authorization", "未授权") if alive else "未授权")
         items.append(
             dict(
                 data,
@@ -283,15 +298,8 @@ def snapshot():
     return dict(
         items=items,
         revision=os.environ["REVISION"][:12],
-        version="策略授权 · 实盘运行"
-        if any(
-            i["alive"]
-            and i.get("execution")
-            and i.get("authorization") == "已授权"
-            and "策略交易" in i["age"]
-            for i in items
-        )
-        else "实盘未授权",
+        version="生产环境",
+        services=service_status(),
         gateway=os.environ["GATE"],
     )
 

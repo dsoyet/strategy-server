@@ -65,6 +65,16 @@ with TemporaryDirectory() as directory, chdir(directory):
 
         from production import admin
 
+        server.status_file = Path(directory) / "status.json"
+        assert server.snapshot()["services"] == {}
+        health = dict(
+            at=time.time(), rpc=True, gateways={"TEST": "READY"}, execution=True
+        )
+        server.status_file.write_text(json.dumps(health))
+        assert client.get(base + "api/status").json()["services"] == health
+        server.status_file.write_text(json.dumps(dict(health, at=time.time() - 300)))
+        assert server.snapshot()["services"] == {"gateways": {"TEST": "UNKNOWN"}}
+        server.status_file.write_text(json.dumps(health))
         admin.CATALOG = Path(directory) / "catalog"
         admin.CATALOG.write_text(
             json.dumps(dict(at=time.time(), gateway="TEST", symbols=["A.LOCAL"]))
@@ -230,7 +240,8 @@ with TemporaryDirectory() as directory, chdir(directory):
         except WebSocketDisconnect:
             pass
         with client.websocket_connect(base + "ws", headers={"Origin": origin}) as ws:
-            assert ws.receive_json()["items"] == []
+            data = ws.receive_json()
+            assert data["items"] == [] and data["services"] == health
             server.db.execute("DELETE FROM sessions")
             assert ws.receive()["code"] == 4401
         assert client.get(base + "api/status").status_code == 401

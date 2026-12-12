@@ -49,7 +49,7 @@ function card(s){
   return `<a href="#${s.id}" class="card" data-state="${s.state}">
     <div class="row"><div class="name"><h3>${esc(s.name)}</h3><small>${s.kind}　·　${esc(s.age)}</small></div>
     ${metrics(s.metrics)}${chart(s,true)}<span class="arrow">›</span></div>
-    <div class="message">${status(s)}</div>${s.state==='已停止'&&(!window.managed||s.end)?risk(s):''}</a>`
+    <div class="message">${window.production&&s.alive&&s.stage==='等待授权'?'请查看策略详情':status(s)}</div>${s.state==='已停止'&&(!window.managed||s.end)?risk(s):''}</a>`
 }
 function home(){
   const tabs = ['全部','一次性','长期','组合'].map(x=>button(x,'filter',filter===x?'selected':'')).join('')
@@ -63,19 +63,41 @@ function historyPage(){
   return heading('历史归档')+(list.filter(s=>s.state==='已归档').map(s=>
     `<a class="card archive" href="#${s.id}"><div><h3>${esc(s.name)}</h3><small>${esc(s.start)} — ${esc(s.end)}</small></div><span>${esc(s.result)}</span>${metrics((s.settled?s.metrics:[])?.filter(m=>m[0]==='策略盈亏'))}<span class="arrow">›</span></a>`).join('')||'<p>暂无归档</p>')
 }
+function productionServices(active){
+  const data=manager?.services||{}
+  const states={READY:'已就绪',CONNECTING:'连接中',NOT_CONNECTED:'未连接',DISCONNECTED:'已断开',
+    NETWORK_CONNECTED:'网络已连接',AUTHENTICATED_INITIALIZING:'已认证，初始化中',
+    AUTHENTICATION_FAILED:'认证失败',WAITING_MANUAL:'等待人工处理',DISABLED:'已禁用',
+    STOPPED:'已停止',UNKNOWN:'未知',UNAVAILABLE:'不可用'}
+  const markets=active.flatMap(s=>Object.values(s.markets||{}))
+  const feed=markets.includes('offline')?'连接中断':
+    markets.includes('stale')?'等待有效行情':markets.includes('live')?
+      (markets.includes('unavailable')?'部分不可用':'正常'):'无订阅'
+  const gateways=Object.entries(data.gateways||{}).map(([name,state])=>
+    ['Gateway · '+name,offline?'未知':states[state]||state])
+  const flag=(value,on,off)=>offline||typeof value!=='boolean'?'未知':value?on:off
+  return [
+    ['Trading Server RPC',flag(data.rpc,'已连接','连接中断')],
+    ...(gateways.length?gateways:[['Gateway','未知']]),
+    ['行情',offline?'未知':feed],
+    ['Web / Manager',offline?'连接中断':manager?.error||'运行正常'],
+    ['生产实盘执行',flag(data.execution,'已开启','已关闭')]
+  ]
+}
 function system(){
   const active = list.filter(s=>window.managed?s.alive:['运行中','异常'].includes(s.state))
   const faults = list.filter(s=>s.fault&&s.state!=='已归档')
+  const summary=(s,text)=>window.production&&s.requiresReview&&/授权|审核/.test(text)?'请查看策略详情':text
   const link = offline?'未知':!active.length?'待启动':active.every(s=>s.rpc)?'已连接':'连接中断或初始化'
-  return heading('系统状态')+panel('连接与服务',table(['服务','状态'],window.managed?[
-    ['Trading Server RPC',link],[window.production?'Gateway · '+([...new Set(active.map(s=>s.metadata?.gateway).filter(Boolean))].join(' / ')||manager?.gateway||'—'):'Gateway · SIM_A',link],
+  return heading('系统状态')+panel('连接与服务',table(['服务','状态'],window.production?productionServices(active):window.managed?[
+    ['Trading Server RPC',link],['Gateway · SIM_A',link],
     ['行情',offline?'未知':!active.length?'待启动':active.every(s=>s.metrics&&!s.fault)?'正常':'等待有效行情'],
     ['Web / Manager',offline?'连接中断':manager?.error||manager?.version]
   ]:[
     ['Trading Server RPC','已连接'],['Gateway · IB / CTP / Binance','已就绪'],
     ['行情',faults.length?'部分延迟':'正常'],['Web / Manager','原型 v0.1 · 模拟运行']]))+
-    panel('策略进程',active.map(s=>`<a class="item" href="#${s.id}">${esc(s.name)}<span>${esc(window.managed&&offline?'未知':s.health||'心跳正常')}　›</span></a>`).join('')||'无运行进程')+
-    panel('异常信息',faults.map(s=>`<a class="item loss" href="#${s.id}">${esc(s.name)} · ${esc(s.fault)}　›</a>`).join(''))
+    panel('策略进程',active.map(s=>`<a class="item" href="#${s.id}">${esc(s.name)}<span>${esc(window.managed&&offline?'未知':summary(s,s.health||'心跳正常'))}　›</span></a>`).join('')||'无运行进程')+
+    panel('异常信息',faults.map(s=>`<a class="item loss" href="#${s.id}">${esc(s.name)} · ${esc(summary(s,s.fault))}　›</a>`).join(''))
 }
 function detail(s){
   const archived = s.state==='已归档', stopped = s.state==='已停止'
@@ -95,7 +117,7 @@ function detail(s){
     <section class="panel" data-state="${s.state}">${(archived||stopped)&&!s.settled&&s.metrics?.length?"<p>停止时快照 · 非结算结果</p>":""}<div class="numbers">${metrics(s.metrics)}</div>
     <div class="message">${status(s)}</div>${s.state!=='运行中'||s.paper?risk(s):''}
     ${s.grant?'<small>模拟授权 · '+esc(s.grant==='ACTIVE'&&!s.alive?'已停止':({ACTIVE:'有效至 '+s.until,REVOKED:'已撤销',EXPIRED:'已到期',INSTANCE_CHANGED:'已失效'})[s.grant]||'已失效')+'</small>':''}
-    ${trade?'<p>'+(!review?'交易服务未接入':(s.authorization==='已授权'&&s.alive?'已授权 · 剩余 '+remaining+' 秒':esc(s.authorization||'未授权'))+(s.alive&&s.execution===false?' · 实盘执行已关闭':''))+' · 停止不撤单、不平仓</p>':''}
+    ${trade?'<p>'+(!review?'交易服务未接入':(!s.alive?'未授权':s.authorization==='已授权'?'已授权 · 剩余 '+remaining+' 秒':esc(s.authorization||'未授权'))+(s.alive&&s.execution===false?' · 实盘执行已关闭':''))+' · 停止不撤单、不平仓</p>':''}
     ${s.fault?'<p class="loss">'+esc(s.faultHint||s.fault)+'</p>':''}</section>
     <div class="columns">${chart(s)}${panel('执行进度',steps?'<ol>'+steps+'</ol>':'')}</div>`+
     (s.table?panel('组合明细',table(...s.table)):'')+panel('最近动态',events)+
