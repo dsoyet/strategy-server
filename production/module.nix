@@ -44,7 +44,7 @@ in {
   ];
   systemd.paths.strategy-control = {
     wantedBy = [ "multi-user.target" ];
-    pathConfig.PathExistsGlob = "${queue}/*-[ab]";
+    pathConfig.PathExists = [ "${queue}/start-a" "${queue}/start-b" "${queue}/stop-a" "${queue}/stop-b" ];
   };
   systemd.services = lib.genAttrs slots (name: let slot = lib.removePrefix "strategy-" name; in {
     restartIfChanged = false;
@@ -53,6 +53,7 @@ in {
     environment = environment // { RPC_HOST = rpcHost; HOME = "/var/lib/${name}"; };
     serviceConfig = common // {
       User = name;
+      InaccessiblePaths = [ ("-/var/lib/strategy-" + (if slot == "a" then "b" else "a")) ];
       StateDirectory = name;
       StateDirectoryMode = "0750";
       WorkingDirectory = "/var/lib/${name}";

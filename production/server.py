@@ -119,7 +119,9 @@ async def callback(request: Request, code: str = "", state: str = ""):
     if state != expected:
         raise HTTPException(403)
     try:
-        async with httpx.AsyncClient(timeout=12, trust_env=False) as http:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(32, connect=10), trust_env=False
+        ) as http:
             token = (
                 (
                     await http.post(
@@ -136,11 +138,11 @@ async def callback(request: Request, code: str = "", state: str = ""):
                 .raise_for_status()
                 .json()["id_token"]
             )
-            keys = (
-                (await http.get(issuer + "/jwks.json"))
-                .raise_for_status()
-                .json()["keys"]
-            )
+            try:
+                response = await http.get(issuer + "/jwks.json", timeout=8)
+            except httpx.TransportError:
+                response = await http.get(issuer + "/jwks.json")
+            keys = response.raise_for_status().json()["keys"]
         key = next(
             k for k in keys if k["kid"] == jwt.get_unverified_header(token)["kid"]
         )
@@ -158,7 +160,19 @@ async def callback(request: Request, code: str = "", state: str = ""):
             or not claims["sub"]
         ):
             raise ValueError()
-    except Exception as e:
+    except httpx.RequestError as error:
+        print("OIDC unavailable", type(error).__name__, flush=True)
+        return HTMLResponse(
+            '<meta charset="utf-8">认证服务暂时不可用，<a href="./">重新登录</a>', 503
+        )
+    except (
+        ValueError,
+        jwt.PyJWTError,
+        KeyError,
+        TypeError,
+        StopIteration,
+        httpx.HTTPStatusError,
+    ) as e:
         print("OIDC rejected", type(e).__name__, flush=True)
         raise HTTPException(403) from None
     # The issuer's owner-only two-factor policy selects the user.
@@ -195,6 +209,7 @@ def snapshot():
                 "--value",
                 "strategy-" + slot + ".service",
             ],
+            timeout=3,
             text=True,
         ).strip()
         alive = status in ("active", "activating", "deactivating")
@@ -225,7 +240,12 @@ def snapshot():
                 log=data.get("log", ""),
             )
         )
-    return dict(items=items, version="只读 · 实盘未授权", gateway=os.environ["GATE"])
+    return dict(
+        items=items,
+        revision=os.environ["REVISION"][:12],
+        version="只读 · 实盘未授权",
+        gateway=os.environ["GATE"],
+    )
 
 
 @app.get(base + "api/status")

@@ -97,7 +97,7 @@ function detail(s){
     (s.table?panel('组合明细',table(...s.table)):'')+panel('最近动态',events)+
     fold('策略参数',param)+fold('委托与成交', (s.orders?table(['委托','方向','数量','价格','状态'],s.orders):'暂无委托')+
       (s.fills?table(['成交时间','委托','数量','成交价'],s.fills):'暂无成交'))+
-    fold('策略源码 · 示例片段','<pre>'+esc(s.source)+'</pre>')+fold('运行日志','<pre>'+esc(s.log)+'</pre>')
+    fold(window.production?'策略源码':'策略源码 · 示例片段','<pre>'+esc(s.source)+'</pre>')+fold('运行日志','<pre>'+esc(s.log)+'</pre>')
 }
 const current = ()=>list.find(s=>s.id===location.hash.slice(1))
 function render(){
@@ -237,9 +237,12 @@ function connect(){
     offline=true
     if(manager)update(manager)
     else document.querySelector('.demo').textContent='连接中断'
-    setTimeout(connect,1000)
+    setTimeout(window.production?checkSession:connect,1000)
   }
 }
-if(window.production) fetch('api/status').then(r=>{if(r.status===401) location.reload();else connect()}).catch(connect)
+function checkSession(){
+  fetch('api/status').then(r=>{if(r.status===401) location.reload();else connect()}).catch(connect)
+}
+if(window.production) checkSession()
 else if(window.managed) connect()
 else render()
