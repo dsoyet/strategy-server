@@ -1,6 +1,6 @@
 # Strategy Server
 
-个人使用。先读共享知识库 INDEX.md，再按需查 standards/agent-efficiency.md、trading-development.md 和 git.md。按阶段验收、提交、推送。Phase 1、Phase 2、Phase 3A 已验收。Phase 3B 只允许在隔离模拟环境进行授权、报撤与成交测试。禁止连接真实账户、操作真实委托或生产部署。公开仓库，禁止提交凭据、实际策略、生产配置、数据库、日志和交易状态。
+个人使用。先读共享知识库 INDEX.md，再按需查 standards/agent-efficiency.md、trading-development.md 和 git.md。按阶段验收、提交、推送。Phase 1、Phase 2、Phase 3A 已验收。Phase 3B 只允许在隔离模拟环境进行授权、报撤与成交测试。模拟入口禁止连接真实账户、操作真实委托或生产部署。Phase 4A 按用户授权使用独立 production 入口，仅允许只读 RPC 和行情租约。后续发布须在获授权范围内逐区域核对，禁止执行真实交易及启用实盘自动交易。公开仓库，禁止提交凭据、实际策略、生产配置、数据库、日志和交易状态。
 
 ## 正式 UI 基线
 

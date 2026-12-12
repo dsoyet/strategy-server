@@ -2,6 +2,10 @@
 
 个人策略管理 · 已验收的 [UI 基线](https://github.com/dsoyet/strategy-server/tree/ui-v1) 与 [Phase 2 隔离实验](PHASE2.md)。[架构调查](RESEARCH.md) · [界面规范](AGENTS.md) · [模拟声明](web/scenarios.js)
 
+## Phase 4A 生产只读
+
+[部署与验收记录](PHASE4A.md) · [独立生产入口](production/server.py) · [NixOS 运行模块](production/module.nix)。生产只运行受信只读策略。以下阶段仍使用本地隔离环境。
+
 ## Phase 3B 策略授权演练
 
 [完整实验报告](PHASE3B.md) · [策略脚本](app/paper.py) · [权限声明](app/paper.json)

@@ -1,0 +1,66 @@
+"""Browser regression on the production entry point. No live URL or token."""
+
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright, expect
+
+web = Path(__file__).resolve().parents[1] / "web"
+origin = "https://test.invalid/strategy/"
+html = (
+    (web / "index.html")
+    .read_text(encoding="utf8")
+    .replace(
+        '<script src="scenarios.js"></script>',
+        "<script>window.managed=window.production=true</script>",
+    )
+    .replace("模拟数据", "只读 · 实盘未授权")
+)
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(channel="chrome")
+    for width in [1440, 390, 320]:
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.set_default_timeout(4000)
+        requests = []
+        errors = []
+        sockets = []
+
+        def serve(route):
+            url = route.request.url
+            requests.append(url)
+            if url == origin:
+                route.fulfill(content_type="text/html;charset=utf-8", body=html)
+            elif url in [origin + "app.js", origin + "style.css"]:
+                route.fulfill(path=web / url.rsplit("/", 1)[1])
+            elif url == origin + "api/status":
+                route.fulfill(json={"items": []})
+            else:
+                route.abort()
+
+        def stream(socket):
+            sockets.append(socket.url)
+            socket.send('{"items":[],"gateway":"TEST","version":"只读 · 实盘未授权"}')
+
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("**/*", serve)
+        page.route_web_socket("**/*", stream)
+        page.goto(origin)
+        expect(page.locator("main")).to_contain_text("当前分类没有策略")
+        expect(page.locator(".demo")).to_have_text("只读 · 实盘未授权")
+        page.get_by_text("系统状态", exact=True).first.click()
+        expect(page.locator("main")).to_contain_text("无运行进程")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert "SIM_A" not in page.locator("body").inner_text()
+        assert set(requests) == {
+            origin,
+            origin + "app.js",
+            origin + "style.css",
+            origin + "api/status",
+        }, requests
+        assert sockets == ["wss://test.invalid/strategy/ws"] and not errors, (
+            sockets,
+            errors,
+        )
+        page.close()
+        print(width, "production passed")
+    browser.close()
