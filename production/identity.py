@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import pwd
 import sys
+from time import monotonic, sleep
 from trading_server.strategy_identity import probe, serve
 
 host = os.environ["RPC_HOST"]
@@ -31,6 +32,15 @@ if sys.argv[1] == "serve" and local:
     cfg.update(rpc=host, gateway=os.environ["GATE"])
     serve(cfg, persistent=True)
 elif sys.argv[1] == "probe":
-    probe(cfg)
+    # After= orders processes, it does not guarantee the socket is listening.
+    deadline = monotonic() + 10
+    while True:
+        try:
+            probe(cfg)
+            break
+        except (FileNotFoundError, ConnectionRefusedError):
+            if not local or monotonic() >= deadline:
+                raise
+            sleep(0.25)
 else:
     raise SystemExit(2)

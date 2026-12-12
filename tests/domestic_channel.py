@@ -248,6 +248,39 @@ def test(folder):
             )
             assert client.call("check")["ok"]
 
+        # Independent journal and audience. Losing a region must not revoke the other.
+        second_dir = folder / "second"
+        second_dir.mkdir()
+        remote = SimpleNamespace(**(vars(runtime) | {"root": second_dir}))
+        secondary = cfg | {"audience": "second"}
+        other_listener = StrategyListener(remote, secondary)
+        try:
+            other_worker = worker | {
+                "port": other_listener.server.server_address[1],
+                "audience": "second",
+            }
+            regional = StrategyClient(
+                other_worker, binding(manifest, "case", uuid4().hex, "test")
+            )
+            register(regional)
+            web2 = Reviewer(StrategyOrders(remote, secondary))
+            web2.open(regional)
+            assert web2.send("approve", "15") == 303
+            assert regional.call("check")["ok"]
+            web2.open(regional)
+            assert web2.send("revoke") == 303
+            rejected(regional, "REVOKED")
+            assert client.call("check")["ok"]
+        finally:
+            other_listener.close()
+        try:
+            regional.call("check")
+            raise AssertionError("unreachable region")
+        except OSError:
+            pass
+        assert client.call("check")["ok"]
+        print("independent regional revocation and network failure passed")
+
         def observed(msg):
             if msg == "partial":
                 partial()
