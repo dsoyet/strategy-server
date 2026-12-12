@@ -60,6 +60,9 @@ def publish(**changes):
         )
         tmp = home / "view.tmp"
         tmp.write_text(json.dumps(view, allow_nan=False))
+        # DynamicUser maps owners to nobody outside its mount. Only the
+        # Manager has a read-only bind of the private parent (host mode 0700).
+        tmp.chmod(0o644)
         tmp.replace(home / "view.json")
 
 

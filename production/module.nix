@@ -59,7 +59,7 @@ in {
         User = "ss-%i";
         Group = "strategy-view";
         StateDirectory = "strategy-runs/%i";
-        StateDirectoryMode = "0750";
+        StateDirectoryMode = "0711";
         WorkingDirectory = "/var/lib/strategy-runs/%i";
         ExecStart = "${py} -B -P -u -m production.runner %i";
         TimeoutStopSec = 55;

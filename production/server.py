@@ -266,6 +266,10 @@ def snapshot():
                 log=data.get("log", ""),
             )
         )
+    names = [item["name"] for item in items]
+    for item in items:
+        if names.count(item["name"]) > 1:
+            item["name"] += " · " + item["id"]
     return dict(
         items=items,
         revision=os.environ["REVISION"][:12],
