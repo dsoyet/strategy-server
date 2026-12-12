@@ -1,5 +1,8 @@
 """Root-owned registry. Never execute a strategy in the installer or control service."""
 
+import ast
+import stat
+import time
 import hashlib
 import json
 import os
@@ -10,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path("/etc/strategy")
-QUEUE = Path("/run/strategy-control")
+QUEUE = Path("/run/strategy-control/inbox")
 LIMIT = 128 * 1024
 SYSTEMCTL = "/run/current-system/sw/bin/systemctl"
 
@@ -98,6 +101,70 @@ def validate(info, source, gateway):
     ).hexdigest()
 
 
+CATALOG = Path("/run/strategy-catalog/catalog.json")
+
+
+def catalog():
+    try:
+        result = json.loads(CATALOG.read_bytes())
+        if (
+            0 <= time.time() - result["at"] < 600
+            and result["gateway"] == os.environ["GATE"]
+        ):
+            return result
+    except (OSError, ValueError, KeyError):
+        pass
+    raise ValueError("合约目录暂不可用，请稍后重试")
+
+
+def parse(source, caps):
+    if not isinstance(source, str) or len(source.encode()) > LIMIT:
+        raise ValueError("源码过长")
+    tree = ast.parse(source, filename="program.py")
+    compile(tree, "program.py", "exec")
+    meta = [
+        s
+        for s in tree.body
+        if isinstance(s, ast.Assign)
+        and len(s.targets) == 1
+        and isinstance(s.targets[0], ast.Name)
+        and s.targets[0].id == "STRATEGY"
+    ]
+    entries = [
+        s for s in tree.body if isinstance(s, ast.FunctionDef) and s.name == "run"
+    ]
+    if len(meta) != 1 or not isinstance(meta[0].value, ast.Dict):
+        raise ValueError("请声明唯一的 STRATEGY 字典")
+    if (
+        len(entries) != 1
+        or len(entries[0].args.args) != 1
+        or entries[0].args.kwonlyargs
+        or entries[0].args.posonlyargs
+    ):
+        raise ValueError("需要 def run(engine)")
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Name)
+            and node.id == "STRATEGY"
+            and isinstance(node.ctx, ast.Store)
+            and node is not meta[0].targets[0]
+        ):
+            raise ValueError("重复声明 STRATEGY")
+    info = ast.literal_eval(meta[0].value)
+    if len(info) != len(meta[0].value.keys):
+        raise ValueError("元数据包含重复字段")
+    validate(info, source, caps["gateway"])
+    if (
+        set(info["permissions"]) - {"market.read", "account.read"}
+        or "account" in info
+        or "rules" in info
+    ):
+        raise ValueError("Web 仅支持行情与只读账户快照")
+    if not set(info.get("symbols", [info.get("symbol")])) <= set(caps["symbols"]):
+        raise ValueError("存在当前区域合约目录中没有的合约")
+    return info
+
+
 def unit(slot):
     if not valid(slot):
         raise ValueError("instance id")
@@ -142,6 +209,27 @@ def deploy(op, slot, gateway, payload):
     return version
 
 
+def save_source(file, slot, revision):
+    # The Manager can request a source update, never select a target path or executable.
+    fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return
+        source = f.read(LIMIT + 1).decode("utf8")
+    entry = ROOT / slot
+    if revision != "new" and (
+        not entry.is_symlink() or entry.readlink().name != revision
+    ):
+        return
+    info = parse(source, catalog())
+    deploy(
+        "install" if revision == "new" else "update",
+        slot,
+        os.environ["GATE"],
+        json.dumps([info, source]),
+    )
+
+
 def drain():
     for file in QUEUE.iterdir():
         if file.is_dir() and not file.is_symlink():
@@ -151,6 +239,12 @@ def drain():
             if len(parts) != 3:
                 continue
             op, slot, revision = parts
+            if op == "save" and valid(slot):
+                try:
+                    save_source(file, slot, revision)
+                except Exception as exc:
+                    print("save rejected", type(exc).__name__)
+                continue
             if op not in ("start", "stop") or not valid(slot):
                 continue
             entry = ROOT / slot

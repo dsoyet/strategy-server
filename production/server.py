@@ -1,4 +1,4 @@
-"""Single-user production Manager. No broker connection or strategy upload."""
+"""Single-user production Manager. No broker connection or strategy execution."""
 
 import asyncio
 import base64
@@ -10,7 +10,9 @@ import sqlite3
 import subprocess
 import time
 from pathlib import Path
-from production.admin import valid, unit, SYSTEMCTL
+from production.admin import valid, unit, SYSTEMCTL, catalog, parse, validate, LIMIT
+import tempfile
+import pprint
 
 import httpx
 import jwt
@@ -27,7 +29,7 @@ callback_url = origin + base + "callback"
 web = Path(__file__).resolve().parent.parent / "web"
 config = Path("/etc/strategy")
 state = Path("/run/strategy-views")
-queue = Path("/run/strategy-control")
+queue = Path("/run/strategy-control/inbox")
 db = sqlite3.connect("manager.sqlite", isolation_level=None)
 db.executescript("""
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,expires INTEGER,kind TEXT,data TEXT);
@@ -264,6 +266,7 @@ def snapshot():
                 alive=alive,
                 health=data.get("fault") or "心跳正常",
                 source=script.read_text(),
+                metadata={k: v for k, v in manifest.items() if k != "version"},
                 risk=[mode, "未查询", "未查询"],
                 result=result,
                 end="" if alive else data.get("updated", ""),
@@ -293,6 +296,96 @@ async def status(request: Request):
         raise HTTPException(401)
     check("api")
     return snapshot()
+
+
+@app.get(base + "api/capabilities")
+async def capabilities(request: Request):
+    if not session(request):
+        raise HTTPException(401)
+    try:
+        return catalog()
+    except ValueError as exc:
+        raise HTTPException(503, detail=str(exc))
+
+
+@app.get(base + "api/source/{slot}")
+async def edit(request: Request, slot: str):
+    if not session(request):
+        raise HTTPException(401)
+    item = next((x for x in snapshot()["items"] if x["id"] == slot), None)
+    if not item or item["state"] != "已停止":
+        raise HTTPException(409, detail="请先停止策略")
+    source = item["source"]
+    import ast
+
+    tree = ast.parse(source)
+    if not any(
+        isinstance(s, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "STRATEGY" for t in s.targets)
+        for s in tree.body
+    ):
+        source += (
+            "\n\nSTRATEGY = "
+            + pprint.pformat(item["metadata"], sort_dicts=False)
+            + "\n"
+        )
+    return dict(source=source, installation=item["installation"])
+
+
+@app.post(base + "api/source")
+async def save(request: Request):
+    if (
+        request.headers.get("origin") != origin
+        or request.headers.get("x-strategy") != "local"
+        or not session(request)
+    ):
+        raise HTTPException(403)
+    body = bytearray()
+    async for part in request.stream():
+        body.extend(part)
+        if len(body) > LIMIT:
+            raise HTTPException(413, detail="源码超过 128 KiB")
+    slot = request.query_params.get("slot")
+    previous = request.query_params.get("installation")
+    if slot is None and previous is None:
+        slot = "web_" + secrets.token_hex(7)
+        previous = "new"
+    elif not any(
+        i["id"] == slot and i["installation"] == previous and i["state"] == "已停止"
+        for i in snapshot()["items"]
+    ):
+        raise HTTPException(409, detail="运行状态或版本已变化，请重新打开")
+    try:
+        source = body.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+        info = parse(source, catalog())
+        version = validate(info, source, os.environ["GATE"])
+    except SyntaxError as exc:
+        raise HTTPException(422, detail=f"第 {exc.lineno} 行 · {exc.msg}")
+    except (TypeError, RecursionError, ValueError, OverflowError) as exc:
+        raise HTTPException(422, detail="请检查声明 · " + str(exc)[:120])
+    request_path = queue / f"save.{slot}.{previous}"
+    with tempfile.NamedTemporaryFile(dir=queue.parent / "stage", delete=False) as temp:
+        temp.write(source.encode())
+    try:
+        os.link(temp.name, request_path)
+    except FileExistsError:
+        raise HTTPException(409, detail="正在保存")
+    finally:
+        Path(temp.name).unlink()
+    for _ in range(80):
+        await asyncio.sleep(0.15)
+        if not request_path.exists():
+            data = snapshot()
+            if any(
+                i["id"] == slot
+                and i["strategyVersion"] == version
+                and i["installation"] != previous
+                for i in data["items"]
+            ):
+                check("save")
+                return dict(data, id=slot)
+            raise HTTPException(409, detail="未保存，请检查运行状态及版本")
+    raise HTTPException(503, detail="安装结果待核对，请检查列表")
 
 
 @app.post(base + "api/{slot}/{action}")

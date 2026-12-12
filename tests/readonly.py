@@ -61,6 +61,41 @@ with TemporaryDirectory() as directory, chdir(directory):
             (server.digest(key), time.time() + 60, "strategy_session", ""),
         )
         client.cookies.set("strategy_session", key, path=base)
+        from production import admin
+        import json
+
+        admin.CATALOG = Path(directory) / "catalog"
+        admin.CATALOG.write_text(
+            json.dumps(dict(at=time.time(), gateway="TEST", symbols=["A.LOCAL"]))
+        )
+        assert client.get(base + "api/capabilities").json()["symbols"] == ["A.LOCAL"]
+        src = "STRATEGY=dict()\ndef run(engine): pass"
+        headers = {"Origin": origin, "X-Strategy": "local"}
+        assert client.post(base + "api/source", content=src).status_code == 403
+        good = 'STRATEGY={"name":"Test","gateway":"TEST","symbol":"A.LOCAL","permissions":["market.read"]}\nraise AssertionError()\ndef run(engine): pass'
+        assert admin.parse(good, admin.catalog())["name"] == "Test"
+        for bad in [
+            src,
+            good + "!",
+            good.replace("TEST", "OTHER"),
+            good.replace("A.LOCAL", "B.LOCAL"),
+            good.replace("market.read", "submit"),
+            good.replace('"Test"', "str(3)"),
+        ]:
+            assert (
+                client.post(
+                    base + "api/source", content=bad, headers=headers
+                ).status_code
+                == 422
+            )
+        assert (
+            client.post(
+                base + "api/source?slot=a&installation=old",
+                content=good,
+                headers=headers,
+            ).status_code
+            == 409
+        )
         assert "scenarios.js" not in client.get(base).text
         assert client.get(base + "app.js").status_code == 200
         assert client.get(base + "style.css").status_code == 200

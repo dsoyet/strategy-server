@@ -53,7 +53,7 @@ function card(s){
 }
 function home(){
   const tabs = ['全部','一次性','长期','组合'].map(x=>button(x,'filter',filter===x?'selected':'')).join('')
-  return heading('交易策略','<div class="filters">'+tabs+'</div>')+
+  return heading('交易策略',(window.production?button('新建策略','create','primary'):'')+'<div class="filters">'+tabs+'</div>')+
     (['运行中','异常','已停止'].map(state=>{
       const rows = list.filter(s=>s.state===state && (filter==='全部'||s.kind===filter))
       return rows.length?`<h2>${badge(state)} <small>${rows.length}</small></h2>`+rows.map(card).join(''):''
@@ -80,7 +80,7 @@ function system(){
 function detail(s){
   const archived = s.state==='已归档', stopped = s.state==='已停止'
   const actions = archived?button('恢复归档','restore'):stopped?
-    (window.managed&&!s.end?'':button('归档','archive'))+(!window.managed&&(s.fault||s.settled)?'':button(s.paper?'审核并启动':'启动策略','start','primary')):
+    (window.production?button('编辑源码','edit'):'')+(window.managed&&!s.end?'':button('归档','archive'))+(!window.managed&&(s.fault||s.settled)?'':button(s.paper?'审核并启动':'启动策略','start','primary')):
     (s.grant==='ACTIVE'?button('撤销授权','revoke'):'')+button('停止策略','stop')
   const steps = s.steps?.map((x,i)=>`<li class="${i<s.completed?'done':i===s.completed&&!stopped&&!archived?'now':''}">${esc(x)}</li>`).join('')
   const events = s.events?.map(([t,x])=>`<div class="event"><small>${esc(t)}</small>${esc(x)}</div>`).join('')
@@ -131,6 +131,7 @@ main.onclick = e=>{
   if(!action) return
   if(action==='filter'){filter=e.target.textContent;render();return}
   const s = current()
+  if(window.production&&['create','edit'].includes(action)) return editor(action==='edit'?s:null)
   if(window.managed) return execute(s,action)
   const now = new Date().toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
   if(action==='stop'){
@@ -178,6 +179,50 @@ function update(data){
   list=data.items
   document.querySelector('.demo').textContent=offline?'连接中断 · 最后快照':data.error?'进程核对异常':window.production?data.version:'模拟数据'
   render()
+}
+async function editor(item){
+  const box=document.createElement('dialog')
+  box.className='review editor'
+  box.innerHTML='<h3>'+(item?'编辑源码':'新建策略')+'</h3><p>Python 3.13 · 保存后下次启动生效 · 只读　<a href="api/capabilities" target="_blank" rel="noopener">区域能力 ↗</a></p>'+
+    '<textarea spellcheck="false" aria-label="Python 策略源码" placeholder="粘贴完整 Python 策略，包含 STRATEGY 和 def run(engine)"></textarea>'+
+    '<p class="loss" role="alert"></p><div class="actions"><button>取消</button><button class="primary">保存</button></div>'
+  document.body.append(box)
+  const code=box.querySelector('textarea'), msg=box.querySelector('[role=alert]')
+  const [cancel,save]=box.querySelectorAll('button')
+  box.onclose=()=>box.remove()
+  cancel.onclick=()=>box.close()
+  box.showModal()
+  let path='api/source'
+  if(item){
+    save.disabled=code.disabled=true
+    try{
+      const r=await fetch('api/source/'+item.id)
+      const d=await r.json()
+      if(!r.ok) throw Error(d.detail)
+      path+='?'+new URLSearchParams({slot:item.id,installation:d.installation})
+      code.value=d.source
+      save.disabled=code.disabled=false
+    }catch(e){msg.textContent=e.message;return}
+  }
+  code.focus()
+  code.onkeydown=e=>{
+    if(e.key==='Tab'&&!e.shiftKey){
+      e.preventDefault()
+      code.setRangeText('    ',code.selectionStart,code.selectionEnd,'end')
+    }
+  }
+  save.onclick=async()=>{
+    save.disabled=true
+    try{
+      const r=await fetch(path,{method:'POST',headers:{'X-Strategy':'local'},body:code.value})
+      const d=await r.json()
+      if(!r.ok) throw Error(d.detail)
+      box.close()
+      filter='全部'
+      update(d)
+      location.hash=item?d.id:'home'
+    }catch(e){msg.textContent=e.message;save.disabled=false}
+  }
 }
 async function execute(s,action,value){
   if(offline||!s)return

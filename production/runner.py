@@ -149,6 +149,8 @@ def run():
         get_all_accounts=accounts,
         stopping=stop,
     )
+    if "account" not in manifest:
+        engine.observer.isolated_source = (slot / "program.py").read_text()
     engine.send_order = engine.cancel_order = main.send_order = main.cancel_order = (
         gateway.send_order
     ) = gateway.cancel_order = denied
@@ -160,7 +162,8 @@ def run():
             event("策略脚本异常 " + type(sys.exc_info()[1]).__name__)
 
     engine.write_log = log
-    sys.path.insert(0, str(slot))
+    if "account" in manifest:
+        sys.path.insert(0, str(slot))
     db.execute(
         "create table if not exists runs(id TEXT PRIMARY KEY,version TEXT,start INTEGER,finish INTEGER,result TEXT)"
     )

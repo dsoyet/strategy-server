@@ -40,15 +40,37 @@ in {
     };
   };
   systemd.tmpfiles.rules = [
-    "d ${queue} 0700 strategy-web strategy-web -"
+    "d ${queue} 0750 root strategy-web -"
+    "d ${queue}/stage 0700 strategy-web strategy-web -"
+    "d ${queue}/inbox 0700 strategy-web strategy-web -"
     "d /etc/strategy 0755 root root -"
     "d /var/lib/private/strategy-runs 0755 root root -"
   ];
   systemd.paths.strategy-control = {
     wantedBy = [ "multi-user.target" ];
-    pathConfig.DirectoryNotEmpty = queue;
+    pathConfig.DirectoryNotEmpty = "${queue}/inbox";
+  };
+  systemd.timers.strategy-catalog = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = { OnBootSec = "10s"; OnUnitActiveSec = "3min"; AccuracySec = "5s"; };
   };
   systemd.services = {
+    strategy-catalog = {
+      environment = environment // { RPC_HOST = rpcHost; };
+      serviceConfig = common // {
+        Type = "oneshot";
+        DynamicUser = true;
+        Group = "strategy-view";
+        RuntimeDirectory = "strategy-catalog";
+        RuntimeDirectoryMode = "0750";
+        RuntimeDirectoryPreserve = "yes";
+        WorkingDirectory = "/run/strategy-catalog";
+        ExecStart = "${py} -B -P -u -m production.catalog";
+        TimeoutStartSec = 30;
+        IPAddressDeny = "any";
+        IPAddressAllow = rpcHost;
+      };
+    };
     "strategy-run@" = {
       restartIfChanged = false;
       stopIfChanged = false;
@@ -67,6 +89,8 @@ in {
         IPAddressDeny = "any";
         IPAddressAllow = rpcHost;
         MemoryMax = "640M";
+        TasksMax = 64;
+        CPUQuota = "100%";
       };
     };
     strategy-web = {
