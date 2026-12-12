@@ -1,0 +1,183 @@
+"""Execute every contract example against finite synthetic paths. Never call a gateway."""
+
+import ast
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import re
+import sys
+import threading
+from types import SimpleNamespace
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root))
+from production.admin import parse, validate
+from production.isolated import validate_ui, run as isolated
+
+caps = dict(gateway="LAB", symbols=["A.LOCAL", "B.LOCAL"])
+
+
+class Fixture:
+    fixture = True
+
+    def __init__(self, prices, unknown=False):
+        self.prices = prices
+        self.cache = {}
+        self.ui_rows = []
+        self.events = []
+        self.orders = {}
+        self.unknown = unknown
+        self.stopping = threading.Event()
+        self.stream = self.feed()
+
+    def quotes(self):
+        return self.stream
+
+    def feed(self):
+        for i, p in enumerate(self.prices):
+            s, p = p if isinstance(p, tuple) else ("A.LOCAL", p)
+            t = SimpleNamespace(
+                vt_symbol=s,
+                last_price=p,
+                ask_price_1=p,
+                bid_price_1=p,
+                bid_volume_1=10,
+                ask_volume_1=10,
+                volume=100,
+                open_interest=0,
+                datetime=datetime(2026, 1, 1, tzinfo=timezone.utc)
+                + timedelta(days=i if len(self.prices) > 60 else 0, milliseconds=i),
+            )
+            self.cache[s] = t
+            yield t
+
+    def ui(self, **fields):
+        validate_ui(fields)
+        self.ui_rows.append(fields)
+
+    def event(self, text):
+        self.events.append(text)
+
+    def get_tick(self, s):
+        return self.cache.get(s)
+
+    def submit(self, key, **order):
+        assert key not in self.orders
+        assert order["order_type"] == "LIMIT" and order["volume"] == "100"
+        assert order["time_in_force"] == "DAY"
+        rule = self.info["rules"][order["vt_symbol"]]
+        assert order["direction"] + ":" + order["offset"] in rule["sides"]
+        lo, hi = map(float, rule["limit_range"])
+        assert lo <= float(order["price"]) <= hi
+        self.orders[key] = order
+        return dict(state="UNKNOWN" if self.unknown else "ACCEPTED")
+
+    def operation(self, key):
+        assert key in self.orders and not self.unknown
+        return dict(state="FILLED")
+
+    def read(self, table):
+        assert table == "positions"
+        return dict(
+            state="live",
+            items=[
+                dict(
+                    vt_symbol="A.LOCAL",
+                    direction="LONG",
+                    volume=200 - len(self.orders) * 100,
+                    frozen=0,
+                )
+            ],
+        )
+
+
+paths = [
+    [8, 10],
+    [9, ("B.LOCAL", 10), 12],
+    [11, 10, 10, 9, 9],
+    [11, 12, 14, 13, 13],
+    [9, ("B.LOCAL", 10), 10, 10],
+    list(range(1, 66)),
+]
+sources = re.findall(
+    r"```python\n(.*?)```", (root / "STRATEGY_API.md").read_text(encoding="utf8"), re.S
+)
+assert len(sources) == len(paths)
+for i, (source, prices) in enumerate(zip(sources, paths, strict=True), 1):
+    info = ast.literal_eval(
+        next(
+            n.value
+            for n in ast.parse(source).body
+            if isinstance(n, ast.Assign) and n.targets[0].id == "STRATEGY"
+        )
+    )
+    validate(info, source, "LAB")
+    fixture = Fixture(prices)
+    fixture.info = info
+    scope = {}
+    exec(compile(source, f"example-{i}", "exec"), scope)
+    if "submit" in info["permissions"]:
+        try:
+            parse(source, caps)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Web accepted trading example")
+        failed = Fixture(prices, unknown=True)
+        failed.info = info
+        scope["run"](failed)
+        assert len(failed.orders) == 1
+        scope["run"](fixture)
+        assert len(fixture.orders) == 2
+        if i == 5:
+            assert [v["vt_symbol"] for v in fixture.orders.values()] == caps["symbols"]
+        try:
+            scope["run"](object())
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("fixture guard missing")
+    else:
+        assert parse(source, caps) == info
+        if sys.platform == "linux":
+            isolated(fixture, source)
+        else:
+            scope["run"](fixture)
+        assert fixture.ui_rows[-1]["series"] and fixture.events
+    print(i, "passed")
+
+
+if sys.platform == "linux":
+    # Existing, same-UID files distinguish an actual access denial from a missing path.
+    with TemporaryDirectory() as directory:
+        names = [
+            "other/history.sqlite",
+            "web/manager.sqlite",
+            "credentials/leaf",
+            "service/private",
+        ]
+        for name in names:
+            path = Path(directory, name)
+            path.parent.mkdir()
+            path.write_text("synthetic marker")
+            assert path.read_text() == "synthetic marker"
+        fixture = Fixture([])
+        isolated(
+            fixture,
+            f"""
+def run(engine):
+    import socket
+    for name in {names!r}:
+        try:
+            open({directory!r} + "/" + name, "rb").close()
+        except PermissionError:
+            continue
+        raise AssertionError("file access")
+    try:
+        socket.socket()
+    except PermissionError:
+        engine.event("sandbox verified")
+""",
+        )
+        assert fixture.events == ["sandbox verified"], fixture.events
+        print("sandbox passed")

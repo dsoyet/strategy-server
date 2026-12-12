@@ -147,6 +147,20 @@ def experiment(folder):
         emit("ONE", 109)
         wait(lambda: values.get(a) == 109 and view.get("fault") is None)
         assert book.get_tick(b).last_price == 107
+        client = gateway.client
+        client.on_disconnected()
+        wait(lambda: not book.online and book.states.get(a) == "offline")
+        assert book.get_tick(a) is None and book.get_tick(b) is None
+        wait(
+            lambda: (
+                book.online and gateway.client is not client and len(book.leases) == 2
+            )
+        )
+        emit("ONE", 112)
+        emit("TWO", 113)
+        wait(
+            lambda: values.get(a) == 112 and values.get(b) == 113 and not view["fault"]
+        )
         stop.set()
         engine.stop_strategy()
         book.close()

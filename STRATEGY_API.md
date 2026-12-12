@@ -1,0 +1,324 @@
+# STRATEGY_API · 单文件策略接口契约
+
+版本 5B · Python 3.13。生成代码前先区分运行环境。
+
+| 环境 | 可用能力 |
+| --- | --- |
+| 已上线 Web | 静态声明、单网关多合约、行情、可选网关账户快照、声明式 UI、事件、停止 |
+| 仅隔离实验 | 独立 Strategy v1 授权、限定账户和品种的查询、提交、撤销、对账。Web 不接受这些权限 |
+| 尚未支持 | Web 实盘审批、自动交易上线、跨网关单实例、原子多腿单、修改委托、历史回放、任意依赖、脚本私有文件和跨次运行的自定义变量恢复 |
+
+## 给生成代码的 AI
+
+1. 在目标区域使用本人登录的「新建策略 → 区域能力」或同源 GET /strategy/api/capabilities。返回 JSON，gateway 是当前接入的网关，symbols 为真实 vt_symbol 列表，accounts 为当前可见快照的 accountid 列表，state 是上游状态，at 为 Unix 秒，permissions、order_types 和 trading 表示此 Web 入口的有效能力。401 需登录，503 表示目录不可用。目录约三分钟刷新，超过十分钟拒绝。只代表当前接入范围，不保证实时可交易。两个区域分别查询。
+2. 无法访问时请用户提供该区域返回的网关、目标合约和允许权限。无需密码、Cookie、证书或账户余额。不要猜测、拼接或照搬示例标识。找不到目标就说明缺少什么。账户快照 ID 不能推导交易账户。实验环境须另外取得测试服务实际返回的交易账户、网关能力、合约精度和本次批准范围。trading 为 false 或 order_types 为空时只生成只读观察程序。
+3. 信息齐全时输出一个完整 Python 源文件，替换所有示例标识。无需附加 JSON、安装命令、HTML、JavaScript 或用户手动拼接的片段。优先最小权限。交易需求在当前 Web 仅能生成明确标注的信号观察策略，不能冒充已成交。用户明确要求隔离实验时才使用实验 API。
+
+## 文件和生命周期
+
+源码 UTF-8，最大 128 KiB。必须在顶层用一次普通赋值声明字面量字典 STRATEGY。使用字符串、列表、字典、整数，不能使用函数调用、变量引用、展开或计算生成元数据。保存时静态解析并编译检查，不执行策略。声明生成内部 manifest.json。不要自行写入 version。
+
+| 字段 | 约定 |
+| --- | --- |
+| name | 必填，去除两端空白后 1–40 字符 |
+| gateway | 必填，精确匹配当前网关 |
+| symbol 或 symbols | 二选一。单个字符串或非空、不重复的字符串列表。合约代码含字母数字、下划线或短横线，点后为大写交易所标识和数字。以目录为准 |
+| permissions | 非重复字符串列表，必含 market.read。Web 仅可再选 account.read，允许读取本区域网关下可见的账户快照 |
+| stale_seconds | 可选，合约到正整数秒的映射，只能包含已声明合约，缺省为 3 |
+
+入口为同步 def run(engine)，不需要 main 或主动连接。顶层仅放声明、导入、常量和函数。用 PARAMS 字典或常量定义参数，在 run 开头做业务范围检查。它们属于源码，不属于 STRATEGY，无自动参数面板。保存后默认停止，手动启动才生效。运行时版本不可变。停止后保存产生新的安装记录，源码和声明决定版本摘要。旧 CLI 安装方式保留。
+
+Web 子进程运行 CPython 3.13 隔离模式。支持本文件使用的标准库子集，包括 collections.deque、math、statistics、datetime、decimal、time。不直接导入 vnpy、numpy、pandas 或第三方包。不访问网络、外部文件、环境凭据、子进程或线程。不要使用 print 记录事件。脚本变量随运行结束消失。受信进程负责行情、状态和日志。结束时释放租约，正常 return 是自然退出，未捕获异常结束本次运行，停止不自动撤单或平仓。不得假设强制停止一定能执行 finally。
+
+## 已上线接口
+
+以下均为 engine 的同步方法。默认要求基础 market.read。仅在交易实验模式存在的方法在 Web 调用会得到 AttributeError。进程关闭或数据通道出错可能中断调用，不能靠捕获所有异常不断重试。
+
+| 调用 | 返回值与边界 | 异常与权限 |
+| --- | --- | --- |
+| quotes() | 阻塞迭代器，首次迭代按声明订阅，每次给一个新鲜 tick，按 vt_symbol 分派。复用同一流，停止时结束。没有新报价不会执行循环体 | market.read。行情中断由运行时清缓存、重连和重取租约，等待期间无占位 tick |
+| get_tick(vt_symbol: str) | 最新有效 tick，未订阅成功、缺失、断线或过期返回 None。不触发新订阅 | market.read，未声明合约抛 PermissionError |
+| market_state() | dict[str,str]。初始可为空，每腿 live、stale、offline 或 unavailable。代表最近轮询结果，用前仍检查 get_tick | market.read，无额外业务异常 |
+| get_all_accounts() | Web 返回对象元组，每项有 gateway_name、accountid、balance、available。首次行情同步前可为空，空不代表余额为零。无逐账户筛选或新鲜度保证 | 另需 account.read，否则 PermissionError。实验模式改用 read |
+| stopping.is_set() | bool，是否正在停止。长计算应分段检查，及时 return | 基础权限，无额外业务异常 |
+| ui(**fields) | None，局部合并显示字段，格式见下。旧值保留，显式传空列表清除 | 基础权限。非法字段、形状、非有限数、不可序列化内容或过长消息可能使本次运行失败 |
+| event(text: str) | None，记录带时间事件并更新最近动态和运行日志，最多 512 字符。仅记录关键变化 | 基础权限，Web 非字符串或过长抛 PermissionError |
+
+Web tick 为属性对象，含 vt_symbol、带时区 datetime、last_price、volume、open_interest、bid_price_1、ask_price_1、bid_volume_1、ask_volume_1。价格数量单位由上游合约决定。volume 不保证为单笔量。盘口用前检查正数及买一不高于卖一。有效性要求网关和合约匹配、最新价大于零、行情年龄大于等于零且小于该腿阈值。按时间戳去重和采样，不能假设收到每笔成交。组合必须同时检查每腿有效性和时间差。长时间无行情时，策略不能依靠下一笔 tick 做定时清理。
+
+## 声明式 UI
+
+一次 ui 调用只传以下关键字。Web 单次 JSON 管道消息不超过 65536 字节，中文按转义后大小计算。用有界窗口，避免频繁写日志。
+
+| 字段 | 结构及用途 |
+| --- | --- |
+| metrics | 列表，每行 [标签,值] 或 [标签,值,单位]。数值或短文本，缺失值明确写“待确认” |
+| series | 每行 [曲线名,数值列表]。None 表示断点。多线共用纵轴，建议相同单位、长度和时间格。首页仅第一条 |
+| window | 横轴文字列表，如起止时间。由程序维护采样窗口 |
+| stage、message | 两个短字符串，分别显示当前阶段和下一次触发条件。写清阈值和等待原因 |
+| steps、completed | 有序字符串列表及已完成步数，0 表示正在执行第一步。仅在已确认的事实发生时推进 |
+| table | [列名列表,等宽行列表]，用于组合明细。None 清除 |
+| 最近动态、运行日志 | 用 event 记录信号、委托状态变更和异常，界面保留最近十条。不得输出密钥或原始账户资料 |
+
+## 完整示例 1 · 单品种价格监控与通用模板
+
+所有代码块均为独立文件。LAB、A.LOCAL、B.LOCAL 和 FIXTURE 只存在于自动化测试替身。生成可粘贴代码时按区域能力替换只读示例中的标识。
+
+```python
+from collections import deque
+
+STRATEGY = {"name": "价格监控", "gateway": "LAB", "symbol": "A.LOCAL",
+            "permissions": ["market.read"], "stale_seconds": {"A.LOCAL": 4}}
+PARAMS = {"samples": 60}
+
+def run(engine):
+    size = PARAMS["samples"]
+    if not 2 <= size <= 120:
+        raise ValueError("采样窗口无效")
+    prices = deque(maxlen=size)
+    times = deque(maxlen=size)
+    for t in engine.quotes():
+        prices.append(t.last_price)
+        times.append(t.datetime.strftime("%H:%M:%S"))
+        if len(prices) == 1:
+            engine.event("收到首笔有效报价")
+        engine.ui(stage="价格监控", message="等待下一笔有效行情",
+                  metrics=[["最新价", t.last_price], ["窗口最高", max(prices)]],
+                  series=[["价格", list(prices)]], window=[times[0], times[-1]])
+```
+
+## 完整示例 2 · 双品种价差和组合明细
+
+```python
+from collections import deque
+
+STRATEGY = {"name": "配对价差", "gateway": "LAB", "symbols": ["A.LOCAL", "B.LOCAL"],
+            "permissions": ["market.read"]}
+PARAMS = {"skew": 1, "level": 2}
+
+def run(engine):
+    a, b = STRATEGY["symbols"]
+    left, right = deque(maxlen=60), deque(maxlen=60)
+    active = False
+    for t in engine.quotes():
+        x, y = engine.get_tick(a), engine.get_tick(b)
+        if not x or not y or abs((x.datetime-y.datetime).total_seconds()) > PARAMS["skew"]:
+            engine.ui(stage="等待同步", message="两腿报价需在一秒内", metrics=[], series=[], table=None)
+            continue
+        left.append(x.last_price)
+        right.append(y.last_price)
+        spread = left[-1] - right[-1]
+        hit = spread >= PARAMS["level"]
+        if hit and not active:
+            engine.event("价差触发观察条件")
+        active = hit
+        engine.ui(stage="已触发" if hit else "等待价差",
+                  message=f"观察 {a} − {b} ≥ {PARAMS['level']}",
+                  metrics=[["价差", round(spread, 6)]],
+                  series=[[a, list(left)], [b, list(right)]],
+                  table=[["合约", "价格", "时间"], [
+                      [q.vt_symbol, q.last_price, q.datetime.strftime("%H:%M:%S")]
+                      for q in (x, y)]])
+```
+
+## 实验 API · 仅供隔离策略测试
+
+实验程序由测试宿主提供已隔离的 engine。声明额外包含 account 和可选 rules，交给独立测试安装器或从字面量生成配套 manifest.json。Web 不接受 account、rules 或交易权限。声明不产生授权。受信服务另行审核运行 ID、公钥、实例、源码与依赖摘要、区域、账户、合约、权限、风险和失效时间。新运行须重新审核。
+
+- read(table: str) → dict。每次只查询一张表，返回 items 列表和 state。accounts 要 account.read，positions 要 position.read，要求 live，可含 data_at。账户行可含 accountid、balance、available，持仓行可含 vt_symbol、direction、volume、frozen。orders 要 order.read，trades 要 trade.read，要求 initialized。委托行可含 vt_orderid、vt_symbol、type、status、direction、offset、price、volume、traded、datetime。成交行可含 vt_tradeid、vt_orderid、vt_symbol、direction、offset、price、volume、datetime。时间为 ISO 字符串或 None。不可假设成交记录覆盖全部历史。仅对已确认的网关、账户、品种解释数据。空列表、未初始化与查询失败分别处理。快照不可用抛 PermissionError，例如 SNAPSHOT_NOT_LIVE 或 TABLE_NOT_READY。
+- submit(request_id, *, vt_symbol, direction, offset, order_type, volume, price=None, time_in_force=None, post_only=False, reduce_only=False) → 意图结果字典。需要 submit 和该合约的 rules。direction 为 LONG 或 SHORT，offset 与 order_type 见下表。volume 为原生单位，price 为每单位价格。数量、价格和风险边界用正十进制字符串，整数部分最多 16 位，小数最多 12 位，禁止指数，仍须满足合约步长。两个标志用布尔值。越权或参数拒绝通常抛 PermissionError，不能按已提交处理。
+- cancel(request_id, vt_orderid) → 意图结果字典。需要 cancel，声明时也需 submit。新请求 ID 对应一次撤销意图，vt_orderid 必须直接取自本次运行已核实的活动委托。账户中可见不等于本策略所有。无法证明归属、已完成或重复冲突时抛 PermissionError。撤销返回不保证最终撤成。
+- operation(request_id) → 本次运行原始请求的结果字典。需有效授权和该运行可核验的原意图，找不到时 PermissionError(NO_INTENT)。仅传最初的业务 ID，不传响应中的内部摘要 ID。查询不能创建新意图。
+
+规则以 vt_symbol 为键。每个可提交合约必须给 types 列表、sides 列表（方向:开平）、max_volume（单笔）、max_total_volume（本次运行该合约累计提交量）和 limit_range（含两端的价格字符串对，仅市价填 None）。累计按提交量保守占用，不按净成交量计算，撤单不退回。方向与合约原生语义同时约束。只申请用到的权限。
+
+| 网关适配器 | 订单和有效期 | 开平与标志 |
+| --- | --- | --- |
+| 国内 QMT | LIMIT，DAY | 买入 LONG:OPEN，卖出 SHORT:CLOSE，双标志 False，遵守可卖量、整手和价格规则 |
+| 国内 CTP | LIMIT，DAY | OPEN、CLOSE、CLOSETODAY、CLOSEYESTERDAY，按交易所及持仓区分，双标志 False |
+| Binance Spot | LIMIT，GTC | NONE，双标志 False |
+| IB | LIMIT，DAY 或 GTC | NONE，双标志 False |
+| Binance Portfolio | LIMIT，GTC 或 GTX。MARKET 时 price 和 time_in_force 均为 None | OPEN 或 CLOSE，reduce_only 仅 CLOSE 为 True，post_only 仅 GTX 为 True。市价无成交价保证 |
+
+表为实验适配器上限，不能充当区域授权。所有实验调用在授权失效、账户变化或拒绝时可能抛 PermissionError，通信可能抛 OSError、TimeoutError 或 ValueError，不能把异常等同于未执行。
+
+意图 ID 为运行内唯一、1–96 位字母数字、下划线或短横线。同 ID 同内容只查历史，冲突拒绝。结果含 state 和内部 request_id，可带 vt_orderid 等原生证据。PENDING、ACCEPTED 不表示成交。PARTIALLY_FILLED 通过 orders 的 traded 和 trades 的成交 ID 去重核对，未成交部分仍可能活动。FILLED、CANCELLED、REJECTED 为终态，撤单后也要核对已成交量。UNKNOWN、超时、断线和未知状态立即冻结相关动作，只允许查询原 ID 并对照原生记录。绝不换 ID 重发。行情连接自动恢复不代表交易状态恢复。重启后不自动重放，必须独立对账。
+
+## 完整示例 3 · 分批建仓（隔离）
+
+下列三个交易脚本显式要求测试宿主标记 fixture，正式引擎没有该标记。测试价格和数量仅为合成路径，不能作为真实交易参数。测试宿主提供模拟回报，不提交真实订单。
+
+```python
+STRATEGY = {"name": "分批建仓实验", "gateway": "LAB", "account": "FIXTURE", "symbol": "A.LOCAL",
+            "permissions": ["market.read", "submit"],
+            "rules": {"A.LOCAL": {"types": ["LIMIT"], "sides": ["LONG:OPEN"],
+                      "max_volume": "100", "max_total_volume": "200", "limit_range": ["8", "10"]}}}
+
+def run(engine):
+    if getattr(engine, "fixture", False) is not True:
+        raise RuntimeError("仅限测试替身")
+    levels = [10, 9]
+    done = 0
+    pending = None
+    for t in engine.quotes():
+        if pending:
+            state = engine.operation(pending)["state"]
+            if state == "FILLED":
+                done += 1
+                pending = None
+            elif state not in ("PENDING", "ACCEPTED", "PARTIALLY_FILLED"):
+                engine.event("停止并核对 " + state)
+                return
+        engine.ui(stage="分批建仓实验", steps=["第一批", "第二批"], completed=done,
+                  message="全部成交" if done == 2 else "等待成交" if pending else f"等待价格 ≤ {levels[done]}")
+        if done == 2:
+            return
+        if not pending and t.last_price <= levels[done]:
+            pending = f"entry-{done}"
+            result = engine.submit(pending, vt_symbol=t.vt_symbol, direction="LONG", offset="OPEN",
+                                   order_type="LIMIT", volume="100", price=str(levels[done]), time_in_force="DAY")
+            engine.event(pending + " " + result["state"])
+            if result["state"] in ("UNKNOWN", "REJECTED", "CANCELLED"):
+                return
+```
+
+## 完整示例 4 · 分批止盈与追踪退出（隔离）
+
+仅测试替身预置的单一多头。第一批确认成交后更新高点，回撤达到条件才提交第二批。实验用限价不保证成交。
+
+```python
+STRATEGY = {"name": "追踪退出实验", "gateway": "LAB", "account": "FIXTURE", "symbol": "A.LOCAL",
+            "permissions": ["market.read", "position.read", "submit"],
+            "rules": {"A.LOCAL": {"types": ["LIMIT"], "sides": ["SHORT:CLOSE"],
+                      "max_volume": "100", "max_total_volume": "200", "limit_range": ["8", "20"]}}}
+
+def run(engine):
+    if getattr(engine, "fixture", False) is not True:
+        raise RuntimeError("仅限测试替身")
+    done, high, pending = 0, 0, None
+    for t in engine.quotes():
+        if pending:
+            state = engine.operation(pending)["state"]
+            if state in ("PARTIALLY_FILLED", "ACCEPTED", "PENDING"):
+                continue
+            if state != "FILLED":
+                engine.event("核对退出结果 " + state)
+                return
+            done += 1
+            pending = None
+            if done == 2:
+                engine.event("两批已成交")
+                return
+        high = max(high, t.last_price)
+        trigger = 12 if not done else high * 0.95
+        engine.ui(stage="退出实验", metrics=[["高点", high], ["触发价", round(trigger, 3)]],
+                  message="等待达到目标" if not done else "等待高点回撤 5%")
+        if (not done and t.last_price < trigger) or (done and t.last_price > trigger):
+            continue
+        rows = engine.read("positions")["items"]
+        if len(rows) != 1 or rows[0]["vt_symbol"] != t.vt_symbol or rows[0]["direction"] != "LONG":
+            return
+        if rows[0]["volume"] - rows[0]["frozen"] < 100 or not 8 <= t.bid_price_1 <= 20:
+            return
+        pending = f"exit-{done}"
+        res = engine.submit(pending, vt_symbol=t.vt_symbol, direction="SHORT", offset="CLOSE",
+                            order_type="LIMIT", volume="100", price=f"{t.bid_price_1:.2f}", time_in_force="DAY")
+        engine.event(pending + " " + res["state"])
+        if res["state"] in ("UNKNOWN", "CANCELLED", "REJECTED"):
+            return
+```
+
+## 完整示例 5 · 两腿组合交易（隔离）
+
+模拟买入两个品种。先确认首腿成交，再检查第二腿。任何结果不确定或第二腿不满足条件即停止，保留并报告单腿敞口，不自动补单。
+
+```python
+STRATEGY = {"name": "两腿实验", "gateway": "LAB", "account": "FIXTURE", "symbols": ["A.LOCAL", "B.LOCAL"],
+            "permissions": ["market.read", "submit"],
+            "rules": {"A.LOCAL": {"types": ["LIMIT"], "sides": ["LONG:OPEN"],
+                       "max_volume": "100", "max_total_volume": "100", "limit_range": ["8", "12"]},
+                      "B.LOCAL": {"types": ["LIMIT"], "sides": ["LONG:OPEN"],
+                       "max_volume": "100", "max_total_volume": "100", "limit_range": ["8", "12"]}}}
+
+def run(engine):
+    if getattr(engine, "fixture", False) is not True:
+        raise RuntimeError("仅限测试替身")
+    symbols = STRATEGY["symbols"]
+    leg, pending = 0, None
+    for t in engine.quotes():
+        if pending:
+            state = engine.operation(pending)["state"]
+            if state in ("PENDING", "ACCEPTED", "PARTIALLY_FILLED"):
+                engine.ui(stage="核对成交", message=pending + " " + state)
+                continue
+            if state != "FILLED":
+                engine.event("停止并核对两腿敞口 " + state)
+                return
+            leg += 1
+            pending = None
+            if leg == 2:
+                engine.event("组合两腿已成交")
+                return
+        a, b = [engine.get_tick(s) for s in symbols]
+        if not a or not b or abs((a.datetime-b.datetime).total_seconds()) > 1 or not all(
+                8 <= q.ask_price_1 <= 12 for q in (a, b)):
+            if leg:
+                engine.event("首腿已成交，第二腿条件失效")
+                return
+            continue
+        pending = f"leg-{leg}"
+        result = engine.submit(pending, vt_symbol=symbols[leg], direction="LONG", offset="OPEN",
+                               order_type="LIMIT", volume="100", price=f"{(a,b)[leg].ask_price_1:.2f}",
+                               time_in_force="DAY")
+        engine.event(pending + " " + result["state"])
+        if result["state"] in ("UNKNOWN", "CANCELLED", "REJECTED"):
+            engine.event("停止并核对两腿敞口")
+            return
+```
+
+## 完整示例 6 · 长期趋势跟踪（Web 只读）
+
+按 UTC 日聚合已观察到的最后一笔有效价格。进入新的一天才纳入前一日样本。按有报价的日期计数，不代表交易所日线，不补历史。重启需要重新预热。
+
+```python
+from collections import deque
+from datetime import timezone
+from statistics import fmean
+
+STRATEGY = {"name": "长期趋势观察", "gateway": "LAB", "symbol": "A.LOCAL",
+            "permissions": ["market.read"]}
+PARAMS = {"fast": 20, "slow": 60}
+
+def run(engine):
+    fast, slow = PARAMS["fast"], PARAMS["slow"]
+    if not 1 <= fast < slow <= 250:
+        raise ValueError("均线窗口无效")
+    closes = deque(maxlen=slow)
+    short_line, long_line = deque(maxlen=60), deque(maxlen=60)
+    day = last = trend = None
+    for t in engine.quotes():
+        today = t.datetime.astimezone(timezone.utc).date()
+        if day == today:
+            last = t.last_price
+            continue
+        if day is not None:
+            closes.append(last)
+        day, last = today, t.last_price
+        if len(closes) < slow:
+            engine.ui(stage="预热", message=f"还需 {slow-len(closes)} 个完整观察日",
+                      metrics=[["样本日", len(closes)]])
+            continue
+        short_line.append(round(fmean(list(closes)[-fast:]), 6))
+        long_line.append(round(fmean(closes), 6))
+        signal = "短均线上方" if short_line[-1] > long_line[-1] else "短均线未高于长均线"
+        if signal != trend:
+            engine.event(signal)
+            trend = signal
+        engine.ui(stage="只读趋势", message=signal + "，等待下一观察日",
+                  series=[["短均线", list(short_line)], ["长均线", list(long_line)]],
+                  metrics=[["短均线", short_line[-1]], ["长均线", long_line[-1]]])
+```
+
+## 维护约定
+
+本文件是面向 AI 和策略作者的正式契约。变更声明、权限、可见字段、订阅时效、运行依赖或交易语义时，同一提交更新本文及 tests/strategy_api.py。每个 Python 围栏必须是完整程序，加入可执行断言。测试仅使用合成输入，不读取生产配置。

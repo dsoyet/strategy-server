@@ -96,6 +96,45 @@ with TemporaryDirectory() as directory, chdir(directory):
             ).status_code
             == 409
         )
+        from unittest.mock import patch
+        from types import SimpleNamespace
+
+        server.queue = Path(directory) / "inbox"
+        server.queue.mkdir()
+        (Path(directory) / "stage").mkdir()
+        rows = []
+
+        async def installed(delay):
+            (job,) = server.queue.iterdir()
+            action, slot, suffix = job.name.split(".")
+            assert action == "save" and suffix == "create" and job.read_text() == good
+            version = admin.validate(admin.parse(good, admin.catalog()), good, "TEST")
+            rows.append(
+                dict(
+                    id=slot,
+                    installation="version1",
+                    strategyVersion=version,
+                    state="运行中",
+                )
+            )
+            job.unlink()
+
+        with (
+            patch.object(server, "snapshot", lambda: dict(items=rows)),
+            patch.object(server, "asyncio", SimpleNamespace(sleep=installed)),
+        ):
+            response = client.post(base + "api/source", content=good, headers=headers)
+            assert response.status_code == 200
+            slot = response.json()["id"]
+            assert (
+                client.post(
+                    base + f"api/source?slot={slot}&installation=version1",
+                    content=good,
+                    headers=headers,
+                ).status_code
+                == 409
+            )
+            assert client.get(base + "api/source/" + slot).status_code == 409
         assert "scenarios.js" not in client.get(base).text
         assert client.get(base + "app.js").status_code == 200
         assert client.get(base + "style.css").status_code == 200

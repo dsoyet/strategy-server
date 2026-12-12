@@ -1,10 +1,14 @@
 # Strategy Server
 
+[STRATEGY_API.md · AI 单文件策略编写契约](STRATEGY_API.md) · [Phase 5B 上线与验收](PHASE5B.md)
+
+在目标区域点击「新建策略」，通过「区域能力」核对网关与合约，粘贴带 STRATEGY 的 Python 3.13 源码。保存后保持停止，手动启动才运行。停止后可编辑源码。仅支持只读权限。CLI 方式见下文。
+
 个人策略管理 · 已验收的 [UI 基线](https://github.com/dsoyet/strategy-server/tree/ui-v1) 与 [Phase 2 隔离实验](PHASE2.md)。[架构调查](RESEARCH.md) · [界面规范](AGENTS.md) · [模拟声明](web/scenarios.js)
 
 ## [Phase 5A 多合约与策略级授权](PHASE5A.md)
 
-正式接口仅在隔离环境验证。两地生产仍为 Phase 4B 只读版本。
+策略级授权与交易执行仅在隔离环境验证。
 
 ## Phase 4B 自定义只读策略
 
