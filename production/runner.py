@@ -19,11 +19,12 @@ from trading_server.client import add_remote
 from vnpy.trader.engine import MainEngine
 from vnpy_scripttrader import ScriptTraderApp
 
-gate = os.environ["GATE"]
 address = "tcp://" + os.environ["RPC_HOST"]
 slot = (Path("/etc/strategy") / sys.argv[1]).resolve(strict=True)
 manifest = json.loads((slot / "manifest.json").read_text())
 from production.admin import validate
+
+gate = manifest["gateway"]
 
 if (
     validate(

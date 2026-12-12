@@ -68,7 +68,7 @@ function system(){
   const faults = list.filter(s=>s.fault&&s.state!=='已归档')
   const link = offline?'未知':!active.length?'待启动':active.every(s=>s.rpc)?'已连接':'连接中断或初始化'
   return heading('系统状态')+panel('连接与服务',table(['服务','状态'],window.managed?[
-    ['Trading Server RPC',link],[window.production?'Gateway · '+(manager?.gateway||'—'):'Gateway · SIM_A',link],
+    ['Trading Server RPC',link],[window.production?'Gateway · '+([...new Set(active.map(s=>s.metadata?.gateway).filter(Boolean))].join(' / ')||manager?.gateway||'—'):'Gateway · SIM_A',link],
     ['行情',offline?'未知':!active.length?'待启动':active.every(s=>s.metrics&&!s.fault)?'正常':'等待有效行情'],
     ['Web / Manager',offline?'连接中断':manager?.error||manager?.version]
   ]:[
@@ -95,7 +95,7 @@ function detail(s){
     <section class="panel" data-state="${s.state}">${(archived||stopped)&&!s.settled&&s.metrics?.length?"<p>停止时快照 · 非结算结果</p>":""}<div class="numbers">${metrics(s.metrics)}</div>
     <div class="message">${status(s)}</div>${s.state!=='运行中'||s.paper?risk(s):''}
     ${s.grant?'<small>模拟授权 · '+esc(s.grant==='ACTIVE'&&!s.alive?'已停止':({ACTIVE:'有效至 '+s.until,REVOKED:'已撤销',EXPIRED:'已到期',INSTANCE_CHANGED:'已失效'})[s.grant]||'已失效')+'</small>':''}
-    ${trade?'<p>'+(!review?'交易服务未接入':(s.authorization==='已授权'&&s.alive?'已授权 · 剩余 '+remaining+' 秒':esc(s.authorization||'未授权'))+(s.execution?'':' · 实盘执行已关闭'))+' · 停止不撤单、不平仓</p>':''}
+    ${trade?'<p>'+(!review?'交易服务未接入':(s.authorization==='已授权'&&s.alive?'已授权 · 剩余 '+remaining+' 秒':esc(s.authorization||'未授权'))+(s.alive&&s.execution===false?' · 实盘执行已关闭':''))+' · 停止不撤单、不平仓</p>':''}
     ${s.fault?'<p class="loss">'+esc(s.faultHint||s.fault)+'</p>':''}</section>
     <div class="columns">${chart(s)}${panel('执行进度',steps?'<ol>'+steps+'</ol>':'')}</div>`+
     (s.table?panel('组合明细',table(...s.table)):'')+panel('最近动态',events)+
@@ -188,7 +188,7 @@ function update(data){
 async function editor(item){
   const box=document.createElement('dialog')
   box.className='review editor'
-  box.innerHTML='<h3>'+(item?'编辑源码':'新建策略')+'</h3><p>Python 3.13 · 保存不授权 · 生产交易关闭　<a href="api/capabilities" target="_blank" rel="noopener">区域能力 ↗</a></p>'+
+  box.innerHTML='<h3>'+(item?'编辑源码':'新建策略')+'</h3><p>Python 3.13 · 保存不授权 · 交易需审核　<a href="api/capabilities" target="_blank" rel="noopener">区域能力 ↗</a></p>'+
     '<textarea spellcheck="false" aria-label="Python 策略源码" placeholder="粘贴完整 Python 策略，包含 STRATEGY 和 def run(engine)"></textarea>'+
     '<p class="loss" role="alert"></p><div class="actions"><button>取消</button><button class="primary">保存</button></div>'
   document.body.append(box)

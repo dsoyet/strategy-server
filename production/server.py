@@ -283,12 +283,15 @@ def snapshot():
     return dict(
         items=items,
         revision=os.environ["REVISION"][:12],
-        version="策略授权 · 实盘执行关闭"
+        version="策略授权 · 实盘运行"
         if any(
-            i["alive"] and i.get("authorization") == "已授权" and "策略交易" in i["age"]
+            i["alive"]
+            and i.get("execution")
+            and i.get("authorization") == "已授权"
+            and "策略交易" in i["age"]
             for i in items
         )
-        else "只读 · 实盘未授权",
+        else "实盘未授权",
         gateway=os.environ["GATE"],
     )
 
@@ -362,7 +365,7 @@ async def save(request: Request):
     try:
         source = body.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         info = parse(source, catalog())
-        version = validate(info, source, os.environ["GATE"])
+        version = validate(info, source, info["gateway"])
     except SyntaxError as exc:
         raise HTTPException(422, detail=f"第 {exc.lineno} 行 · {exc.msg}")
     except (TypeError, RecursionError, ValueError, OverflowError) as exc:

@@ -213,6 +213,11 @@ def parse(source, caps):
     info = ast.literal_eval(meta[0].value)
     if len(info) != len(meta[0].value.keys):
         raise ValueError("元数据包含重复字段")
+    if "gateways" in caps:
+        name = info.get("gateway")
+        if not isinstance(name, str) or name not in caps["gateways"]:
+            raise ValueError("当前区域不支持该网关")
+        caps = caps["gateways"][name]
     validate(info, source, caps["gateway"])
     if (
         set(info["permissions"]) - {"market.read", "account.read"}
@@ -247,6 +252,8 @@ def deploy(op, slot, gateway, payload):
         entry.unlink()
         return "removed"
     info, source = json.loads(payload)
+    if isinstance(info, dict) and info.get("gateway") != gateway:
+        gateway = catalog()["gateways"][info["gateway"]]["gateway"]
     version = validate(info, source, gateway)
     releases = ROOT / ".versions" / slot
     releases.mkdir(parents=True, exist_ok=True)
@@ -285,7 +292,7 @@ def save_source(file, slot, revision):
     deploy(
         "install" if revision == "create" else "update",
         slot,
-        os.environ["GATE"],
+        info["gateway"],
         json.dumps([info, source]),
     )
 
