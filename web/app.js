@@ -1,5 +1,6 @@
 const main = document.querySelector('main')
-const list = JSON.parse(sessionStorage.snapshots || 'null') || strategies
+let list = window.managed ? [] : JSON.parse(sessionStorage.snapshots || 'null') || strategies
+let manager, offline = true
 let filter = '全部'
 const esc = v => String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const colors = ['#306be8','#ce791d','#008778','#9760c2']
@@ -37,14 +38,14 @@ function risk(s){
 }
 function status(s){
   if(s.state==='已归档') return esc(s.result)
-  if(s.state==='已停止') return '已停止判断，未执行平仓或撤单'
+  if(s.state==='已停止') return window.managed ? (s.result?esc(s.result)+' · 未执行平仓或撤单':'等待启动') : '已停止判断，未执行平仓或撤单'
   return (s.stage?'<b>'+esc(s.stage)+'</b>':'')+esc(s.message||'')
 }
 function card(s){
   return `<a href="#${s.id}" class="card" data-state="${s.state}">
     <div class="row"><div class="name"><h3>${esc(s.name)}</h3><small>${s.kind}　·　${esc(s.age)}</small></div>
     ${metrics(s.metrics)}${chart(s,true)}<span class="arrow">›</span></div>
-    <div class="message">${status(s)}</div>${s.state==='已停止'?risk(s):''}</a>`
+    <div class="message">${status(s)}</div>${s.state==='已停止'&&(!window.managed||s.end)?risk(s):''}</a>`
 }
 function home(){
   const tabs = ['全部','一次性','长期','组合'].map(x=>button(x,'filter',filter===x?'selected':'')).join('')
@@ -59,18 +60,23 @@ function historyPage(){
     `<a class="card archive" href="#${s.id}"><div><h3>${esc(s.name)}</h3><small>${esc(s.start)} — ${esc(s.end)}</small></div><span>${esc(s.result)}</span>${metrics((s.settled?s.metrics:[])?.filter(m=>m[0]==='策略盈亏'))}<span class="arrow">›</span></a>`).join('')||'<p>暂无归档</p>')
 }
 function system(){
-  const active = list.filter(s=>['运行中','异常'].includes(s.state))
-  const faults = list.filter(s=>s.fault)
-  return heading('系统状态')+panel('连接与服务',table(['服务','状态'],[
+  const active = list.filter(s=>window.managed?s.alive:['运行中','异常'].includes(s.state))
+  const faults = list.filter(s=>s.fault&&s.state!=='已归档')
+  const link = offline?'未知':!active.length?'待启动':active.every(s=>s.rpc)?'已连接':'连接中断或初始化'
+  return heading('系统状态')+panel('连接与服务',table(['服务','状态'],window.managed?[
+    ['Trading Server RPC',link],['Gateway · SIM_A',link],
+    ['行情',offline?'未知':!active.length?'待启动':active.every(s=>s.metrics&&!s.fault)?'正常':'等待有效行情'],
+    ['Web / Manager',offline?'连接中断':manager?.error||manager?.version]
+  ]:[
     ['Trading Server RPC','已连接'],['Gateway · IB / CTP / Binance','已就绪'],
     ['行情',faults.length?'部分延迟':'正常'],['Web / Manager','原型 v0.1 · 模拟运行']]))+
-    panel('策略进程',active.map(s=>`<a class="item" href="#${s.id}">${esc(s.name)}<span>心跳正常　›</span></a>`).join('')||'无运行进程')+
+    panel('策略进程',active.map(s=>`<a class="item" href="#${s.id}">${esc(s.name)}<span>${esc(window.managed&&offline?'未知':s.health||'心跳正常')}　›</span></a>`).join('')||'无运行进程')+
     panel('异常信息',faults.map(s=>`<a class="item loss" href="#${s.id}">${esc(s.name)} · ${esc(s.fault)}　›</a>`).join(''))
 }
 function detail(s){
   const archived = s.state==='已归档', stopped = s.state==='已停止'
   const actions = archived?button('恢复归档','restore'):stopped?
-    button('归档','archive')+(s.fault||s.settled?'':button('启动策略','start','primary')):button('停止策略','stop')
+    (window.managed&&!s.end?'':button('归档','archive'))+(!window.managed&&(s.fault||s.settled)?'':button('启动策略','start','primary')):button('停止策略','stop')
   const steps = s.steps?.map((x,i)=>`<li class="${i<s.completed?'done':i===s.completed&&!stopped&&!archived?'now':''}">${esc(x)}</li>`).join('')
   const events = s.events?.map(([t,x])=>`<div class="event"><small>${esc(t)}</small>${esc(x)}</div>`).join('')
   const param = s.param ? `<form><label>${esc(s.param[0])} <input aria-label="交易参数" type="number" step="any" min="0.000001" required value="${s.next??s.param[1]}" ${archived?'disabled':''}></label>
@@ -92,7 +98,22 @@ function render(){
   const s = current()
   const page = s?(s.state==='已归档'?'history':'home'):location.hash.slice(1)||'home'
   document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('active',a.hash==='#'+page))
+  const opened=[...main.querySelectorAll('details')].map(d=>d.open)
+  const field=main.querySelector('input')
+  const editing=field&&field===document.activeElement
   main.innerHTML = s?detail(s):page==='history'?historyPage():page==='system'?system():home()
+  if(window.managed){
+    if(main.dataset.path===location.hash){
+      main.querySelectorAll('details').forEach((d,i)=>d.open=!!opened[i])
+      const input=main.querySelector('input')
+      if(input&&field&&field.value!==field.defaultValue) input.value=field.value
+      if(input&&editing) input.focus({preventScroll:true})
+    }
+    main.dataset.path=location.hash
+    main.querySelectorAll('button[data-action]:not([data-action="filter"]),form button').forEach(b=>b.disabled=offline)
+    const input=main.querySelector('input')
+    if(input){input.min=1;input.step=1;input.max=2147483647}
+  }
   document.title = main.querySelector('h1').textContent+' · Strategy Server'
 }
 function save(){
@@ -104,6 +125,7 @@ main.onclick = e=>{
   if(!action) return
   if(action==='filter'){filter=e.target.textContent;render();return}
   const s = current()
+  if(window.managed) return execute(s,action)
   const now = new Date().toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
   if(action==='stop'){
     s.state='已停止'
@@ -139,9 +161,39 @@ main.onclick = e=>{
 }
 main.onsubmit = e=>{
   e.preventDefault()
+  if(window.managed) return execute(current(),'param',e.target.querySelector('input').valueAsNumber)
   current().next=e.target.querySelector('input').valueAsNumber
   save()
   main.querySelector('details').open=true
 }
 window.onhashchange=()=>{render();window.scrollTo(0,0)}
-render()
+function update(data){
+  manager=data
+  list=data.items
+  document.querySelector('.demo').textContent=offline?'连接中断 · 最后快照':data.error?'进程核对异常':'模拟数据'
+  render()
+}
+async function execute(s,action,value){
+  if(offline||!s)return
+  try{
+    const res=await fetch('/api/'+s.id+'/'+action+(value?'?value='+value:''),{method:'POST',headers:{'X-Strategy':'local'}})
+    const data=await res.json()
+    if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'操作未完成')
+    if(action==='start'&&current()?.id===s.id) location.hash=data.id
+    update(data)
+  }catch(error){
+    document.querySelector('.demo').textContent=error.message
+  }
+}
+function connect(){
+  const ws=new WebSocket('ws://'+location.host+'/ws')
+  ws.onmessage=e=>{offline=false;update(JSON.parse(e.data))}
+  ws.onclose=()=>{
+    offline=true
+    if(manager)update(manager)
+    else document.querySelector('.demo').textContent='连接中断'
+    setTimeout(connect,1000)
+  }
+}
+if(window.managed) connect()
+else render()

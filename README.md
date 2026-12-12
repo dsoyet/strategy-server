@@ -2,7 +2,27 @@
 
 个人策略管理 · 已验收的 [UI 基线](https://github.com/dsoyet/strategy-server/tree/ui-v1) 与 [Phase 2 隔离实验](PHASE2.md)。[架构调查](RESEARCH.md) · [界面规范](AGENTS.md) · [模拟声明](web/scenarios.js)
 
-## 本地预览
+## Phase 3A 本地运行
+
+[实验报告和复现方法](PHASE3A.md) · [本地运行界面](http://127.0.0.1:8766/)
+
+在 Windows 的本仓库根目录执行。需要相邻 trading-server 及其 Python 3.13 锁定环境。以下命令只在本项目安装额外依赖，保持 Trading Server 环境不变。
+
+```powershell
+uv pip install --python 3.13 --target .venv/script --no-deps vnpy-scripttrader==1.2.0
+uv pip install --python 3.13 --target .venv/api -r app/requirements.txt
+../trading-server/.venv/Scripts/python.exe -B app/feed.py
+```
+
+另开终端，在项目根目录运行 Manager。
+
+```powershell
+../trading-server/.venv/Scripts/python.exe -B app/manager.py
+```
+
+访问 8766，点击「模拟价格跟踪」进入详情并启动。此时是真实的策略进程，报价来自独立模拟源。另有自然结束与故障演练。重启 Manager 不会停止策略。体验结束时先在页面逐一停止策略，再关闭两个终端。默认数据保存在被 Git 忽略的 runtime 目录。需要切换源码版本时给两个服务设置同一个绝对 STRATEGY_HOME，将数据放到版本目录外，保留旧目录和依赖直至旧策略结束。
+
+## ui-v1 静态原型预览
 
 在仓库根目录运行以下命令，打开 [交易策略](http://127.0.0.1:8765/)。已有 Python 3 时也可以直接用 python 替换 uv run --no-project --python 3.13 python。按 Ctrl+C 停止前台服务。
 
@@ -44,4 +64,4 @@ web/scenarios.js 是模拟传输层，web/app.js 按字段渲染。新增场景�
 uv run --no-project --python 3.13 --with playwright python tests/preview.py
 ```
 
-Phase 1 已验收。Phase 2 使用 lab 目录验证 Python 快照、官方组件和策略进程。Web 预览仍只读模拟场景，实验通过测试注入数据，未接入生产后端。
+Phase 1 与 Phase 2 已验收。8765 仅用于原型回归。8766 是 Phase 3A 独立运行入口，使用相同的界面组件。
