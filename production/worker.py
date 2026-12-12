@@ -119,6 +119,18 @@ def tick(row):
 
 
 class Observer:
+    def read(self, table):
+        return call("read", table)
+
+    def operation(self, request_id):
+        return call("operation", request_id)
+
+    def submit(self, request_id, **order):
+        return call("submit", [request_id, order])
+
+    def cancel(self, request_id, vt_orderid):
+        return call("cancel", [request_id, vt_orderid])
+
     def save_state(self, state):
         return call("save_state", state)
 

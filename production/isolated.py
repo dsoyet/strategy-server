@@ -73,6 +73,16 @@ def quote(tick):
 
 
 def dispatch(api, method, arg):
+    if method in ("read", "operation", "submit", "cancel"):
+        if not hasattr(api, method):
+            raise PermissionError("READ_ONLY")
+        if method == "submit":
+            key, order = arg
+            return api.submit(key, **order)
+        if method == "cancel":
+            key, oid = arg
+            return api.cancel(key, oid)
+        return getattr(api, method)(arg)
     if method == "save_state":
         return api.save_state(arg)
     if method == "load_state" and arg is None:
@@ -91,7 +101,9 @@ def dispatch(api, method, arg):
         return api.market_state()
     if method == "accounts":
         return [
-            dict(
+            a
+            if isinstance(a, dict)
+            else dict(
                 balance=a.balance,
                 available=a.available,
                 accountid=a.accountid,

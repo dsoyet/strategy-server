@@ -1,18 +1,20 @@
 # STRATEGY_API · 单文件策略接口契约
 
-版本 5B · Python 3.13。生成代码前先区分运行环境。
+版本 6A · Python 3.13。生成代码前先区分运行环境。
 
 | 环境 | 可用能力 |
 | --- | --- |
 | 已上线 Web | 静态声明、单网关多合约、行情、可选网关账户快照、声明式 UI、自定义状态、事件、停止 |
-| 仅隔离实验 | 独立 Strategy v1 授权、限定账户和品种的查询、提交、撤销、对账。Web 不接受这些权限 |
-| 尚未支持 | Web 实盘审批、自动交易上线、跨网关单实例、原子多腿单、修改委托、历史回放、任意依赖、脚本私有文件和任意数据库访问 |
+| 已实现 | Web 可按区域目录静态保存交易声明，默认停止。保存与运行分离 |
+| 仅隔离实验 | 独立 OIDC 审批、Strategy v1 授权、限定账户和品种的查询、提交、撤销、对账 |
+| 生产关闭 | 交易策略启动、审批、自动交易执行，未获实盘授权 |
+| 尚未支持 | 跨网关单实例、原子多腿单、修改委托、历史回放、任意依赖、脚本私有文件和任意数据库访问 |
 
 ## 给生成代码的 AI
 
 1. 在目标区域使用本人登录的「新建策略 → 区域能力」或同源 GET /strategy/api/capabilities。返回 JSON，gateway 是当前接入的网关，symbols 为真实 vt_symbol 列表，accounts 为当前可见快照的 accountid 列表，state 是上游状态，at 为 Unix 秒，permissions、order_types 和 trading 表示此 Web 入口的有效能力。401 需登录，503 表示目录不可用。目录约三分钟刷新，超过十分钟拒绝。只代表当前接入范围，不保证实时可交易。两个区域分别查询。
-2. 无法访问时请用户提供该区域返回的网关、目标合约和允许权限。无需密码、Cookie、证书或账户余额。不要猜测、拼接或照搬示例标识。找不到目标就说明缺少什么。账户快照 ID 不能推导交易账户。实验环境须另外取得测试服务实际返回的交易账户、网关能力、合约精度和本次批准范围。trading 为 false 或 order_types 为空时只生成只读观察程序。
-3. 信息齐全时输出一个完整 Python 源文件，替换所有示例标识。无需附加 JSON、安装命令、HTML、JavaScript 或用户手动拼接的片段。优先最小权限。交易需求在当前 Web 仅能生成明确标注的信号观察策略，不能冒充已成交。用户明确要求隔离实验时才使用实验 API。
+2. 无法访问时请用户提供该区域返回的网关、目标合约和允许权限。无需密码、Cookie、证书或账户余额。不要猜测、拼接或照搬示例标识。找不到目标就说明缺少什么。账户快照 ID 不能推导交易账户。实验环境须另外取得测试服务实际返回的交易账户、网关能力、合约精度和本次批准范围。trading 为 false 或 order_types 为空时默认只生成只读程序。仅用户明确要求交易草稿或隔离测试时按下文处理。
+3. 信息齐全时输出一个完整 Python 源文件，替换所有示例标识。无需附加 JSON、安装命令、HTML、JavaScript 或用户手动拼接的片段。优先最小权限。交易草稿须明确标注不可在当前生产环境运行，不能冒充已成交。用户明确要求隔离实验时才使用实验 API。
 
 ## 文件和生命周期
 
@@ -23,7 +25,7 @@
 | name | 必填，去除两端空白后 1–40 字符 |
 | gateway | 必填，精确匹配当前网关 |
 | symbol 或 symbols | 二选一。单个字符串或非空、不重复的字符串列表。合约代码含字母数字、下划线或短横线，点后为大写交易所标识和数字。以目录为准 |
-| permissions | 非重复字符串列表，必含 market.read。Web 仅可再选 account.read，允许读取本区域网关下可见的账户快照 |
+| permissions | 非重复字符串列表，必含 market.read。普通只读可再选 account.read 读取网关账户快照。交易声明另见下文 |
 | stale_seconds | 可选，合约到正整数秒的映射，只能包含已声明合约，缺省为 3 |
 
 入口为同步 def run(engine)，不需要 main 或主动连接。顶层仅放声明、导入、常量和函数。用 PARAMS 字典或常量定义参数，在 run 开头做业务范围检查。它们属于源码，不属于 STRATEGY，无自动参数面板。保存后默认停止，手动启动才生效。运行时版本不可变。停止后保存产生新的安装记录，源码和声明决定版本摘要。旧 CLI 安装方式保留。
@@ -32,7 +34,7 @@ Web 子进程运行 CPython 3.13 隔离模式。支持本文件使用的标准�
 
 ## 已上线接口
 
-以下均为 engine 的同步方法。默认要求基础 market.read。仅在交易实验模式存在的方法在 Web 调用会得到 AttributeError。进程关闭或数据通道出错可能中断调用，不能靠捕获所有异常不断重试。
+以下均为 engine 的同步方法。默认要求基础 market.read。只读运行调用 read、submit、cancel、operation 会得到 PermissionError。进程关闭或数据通道出错可能中断调用，不能靠捕获所有异常不断重试。
 
 | 调用 | 返回值与边界 | 异常与权限 |
 | --- | --- | --- |
@@ -142,9 +144,19 @@ def run(engine):
                       for q in (x, y)]])
 ```
 
+<a id="approval"></a>
+
+## 交易声明和授权流程
+
+1. 先查询区域能力。declaration.account 是当时可核验的交易账户标识，区别于 accounts 快照列表。declaration.kind、types、sides 是声明可选范围。缺失、过期或网关未就绪时不生成交易声明。生产 trading=false，只接受显式要求的草稿，不可运行。普通只读程序不填 account 和 rules。
+2. 单文件 STRATEGY 增加 account、permissions 和按合约定义的 rules。仅申请使用的读取权限。允许撤销自身委托时须同时声明 cancel 和 submit。每笔数量和累计上限按合约声明，无统一额度。示例 9 展示完整结构。
+3. 在已启用的隔离环境，保存后点「审核并运行」。受信运行器注册本次签名公钥及源文件。独立审批服务核对本人和近期双因素认证，展示源码、实例、依赖、账户及全部风险范围。本人填写有效分钟数，明确批准后才执行。拒绝、过期、主动撤权、失联均停止相关操作，不自动撤单或平仓。
+4. 每次全新启动、修改源码、恢复运行都需新授权。恢复时另需 position.read、order.read、trade.read，按自定义状态章节重新核实真实持仓、活动委托、成交和历史未决意图。未确认结果不得自动重发。
+5. 生产可用还须独立审批入口、正式执行通道、网关实盘验收和单独启用执行开关。本阶段未满足。不得借用普通 RPC、MCP 或其他实例的权限。
+
 ## 实验 API · 仅供隔离策略测试
 
-实验程序由测试宿主提供已隔离的 engine。声明额外包含 account 和可选 rules，交给独立测试安装器或从字面量生成配套 manifest.json。Web 不接受 account、rules 或交易权限。声明不产生授权。受信服务另行审核运行 ID、公钥、实例、源码与依赖摘要、区域、账户、合约、权限、风险和失效时间。新运行须重新审核。
+实验程序由测试宿主提供已隔离的 engine。声明额外包含 account 和可选 rules，交给独立测试安装器或从字面量生成配套 manifest.json。仅当 Web 区域目录提供 declaration 时可按其 account、types、sides 和已有 symbols 静态保存交易脚本。声明不产生授权。受信服务另行审核运行 ID、公钥、实例、源码与依赖摘要、区域、账户、合约、权限、风险和失效时间。新运行须重新审核。
 
 - read(table: str) → dict。每次只查询一张表，返回 items 列表和 state。accounts 要 account.read，positions 要 position.read，要求 live，可含 data_at。账户行可含 accountid、balance、available，持仓行可含 vt_symbol、direction、volume、frozen。orders 要 order.read，trades 要 trade.read，要求 initialized。委托行可含 vt_orderid、vt_symbol、type、status、direction、offset、price、volume、traded、datetime。成交行可含 vt_tradeid、vt_orderid、vt_symbol、direction、offset、price、volume、datetime。时间为 ISO 字符串或 None。不可假设成交记录覆盖全部历史。仅对已确认的网关、账户、品种解释数据。空列表、未初始化与查询失败分别处理。快照不可用抛 PermissionError，例如 SNAPSHOT_NOT_LIVE 或 TABLE_NOT_READY。
 - submit(request_id, *, vt_symbol, direction, offset, order_type, volume, price=None, time_in_force=None, post_only=False, reduce_only=False) → 意图结果字典。需要 submit 和该合约的 rules。direction 为 LONG 或 SHORT，offset 与 order_type 见下表。volume 为原生单位，price 为每单位价格。数量、价格和风险边界用正十进制字符串，整数部分最多 16 位，小数最多 12 位，禁止指数，仍须满足合约步长。两个标志用布尔值。越权或参数拒绝通常抛 PermissionError，不能按已提交处理。
@@ -426,6 +438,49 @@ def run(engine):
         engine.ui(stage=state["phase"], message="只读观察，不执行委托",
                   metrics=[["高点", state["peak"]], ["止损线", round(state["peak"] * 0.95, 4)]],
                   series=[["最新价", prices]])
+```
+
+## 完整示例 9 · 隔离限价委托和自有撤单
+
+仅配套 LAB 模拟账户，使用合成行情和测试回报。一次性示例在收到部分成交回报后申请撤销剩余量，再次核对状态。异常时停止并保留核对线索。禁止改成实盘配置。
+
+```python
+STRATEGY = {"name": "隔离限价实验", "gateway": "LAB", "account": "FIXTURE",
+            "symbol": "A.LOCAL",
+            "permissions": ["market.read", "position.read", "order.read", "trade.read", "submit", "cancel"],
+            "rules": {"A.LOCAL": {"types": ["LIMIT"], "sides": ["LONG:OPEN"],
+                      "max_volume": "100", "max_total_volume": "100", "limit_range": ["9", "10"]}}}
+
+def run(engine):
+    if STRATEGY["gateway"] != "LAB" or STRATEGY["account"] != "FIXTURE":
+        raise RuntimeError("仅供隔离验证")
+    for table in ("positions", "orders", "trades"):
+        if engine.read(table)["items"]:
+            engine.event("存在历史记录，请人工核实")
+            return
+    if engine.load_state() is not None:
+        engine.event("已记录请求，不重放")
+        return
+    tick = engine.wait_quote(1)
+    if not tick or tick.last_price != 10 or engine.stopping.is_set():
+        return
+    engine.save_state({"pending": "entry"})
+    result = engine.submit("entry", vt_symbol="A.LOCAL", direction="LONG", offset="OPEN",
+                           order_type="LIMIT", volume="100", price="10", time_in_force="DAY")
+    if result["state"] != "ACCEPTED":
+        engine.event("停止并核对 " + result["state"])
+        return
+    report = engine.operation("entry")
+    if report["state"] == "PARTIALLY_FILLED" and not engine.stopping.is_set():
+        engine.save_state({"pending": "exit", "original": "entry"})
+        reply = engine.cancel("exit", result["vt_orderid"])
+        engine.event("撤销回报 " + reply["state"])
+        if reply["state"] != "CANCELLED":
+            return
+        report = engine.operation("entry")
+    engine.event("原委托状态 " + report["state"])
+    engine.ui(stage="核对成交", message="按成交记录核对剩余持仓",
+              metrics=[["成交记录数", len(engine.read("trades")["items"])]])
 ```
 
 ## 维护约定

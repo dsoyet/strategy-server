@@ -116,6 +116,26 @@ class Fixture:
         )
 
 
+class Desk(Fixture):
+    cancelled = False
+
+    def read(self, table):
+        assert table in ("positions", "orders", "trades")
+        return dict(items=[], state="live")
+
+    def submit(self, key, **order):
+        return super().submit(key, **order) | {"vt_orderid": "LAB.1"}
+
+    def operation(self, key):
+        assert key == "entry" and not self.unknown
+        return dict(state="CANCELLED" if self.cancelled else "PARTIALLY_FILLED")
+
+    def cancel(self, key, oid):
+        assert (key, oid) == ("exit", "LAB.1") and not self.cancelled
+        self.cancelled = True
+        return dict(state="CANCELLED")
+
+
 paths = [
     [8, 10],
     [9, ("B.LOCAL", 10), 12],
@@ -125,6 +145,7 @@ paths = [
     list(range(1, 66)),
     [8, 9],
     [10, 12, 11],
+    [10],
 ]
 sources = re.findall(
     r"```python\n(.*?)```", (root / "STRATEGY_API.md").read_text(encoding="utf8"), re.S
@@ -149,7 +170,35 @@ for i, (source, prices) in enumerate(zip(sources, paths, strict=True), 1):
         except ValueError:
             pass
         else:
-            raise AssertionError("Web accepted trading example")
+            raise AssertionError("accepted without regional trading account")
+        if i == 9:
+            policy = dict(account="FIXTURE", types=["LIMIT"], sides=["LONG:OPEN"])
+            catalog = caps | dict(declaration=policy, state="READY")
+            assert parse(source, catalog) == info
+            for invalid in [
+                source.replace("FIXTURE", "OTHER"),
+                source.replace("LONG:OPEN", "SHORT:OPEN"),
+                source.replace("LIMIT", "MARKET"),
+                source.replace('"max_volume": "100"', '"max_volume": "101"'),
+                source.replace('["9", "10"]', '["11", "10"]'),
+            ]:
+                try:
+                    parse(invalid, catalog)
+                except ValueError:
+                    continue
+                raise AssertionError("invalid risk declaration")
+            for unknown in [True, False]:
+                api = Desk(prices, unknown)
+                api.info = info
+                if sys.platform == "linux":
+                    isolated(api, source)
+                else:
+                    scope["run"](api)
+                assert len(api.orders) == 1 and api.cancelled != unknown and api.events
+                assert api.load_state()["pending"] == ("entry" if unknown else "exit")
+                assert ("UNKNOWN" if unknown else "CANCELLED") in api.events[-1]
+            print(i, "passed")
+            continue
         failed = Fixture(prices, unknown=True)
         failed.info = info
         scope["run"](failed)

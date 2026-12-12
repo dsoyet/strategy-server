@@ -111,12 +111,24 @@ def authorize():
     review = home / "review.json"
     review.write_text(json.dumps(client.review))
     review.chmod(0o600)
-    client.call("register", review=client.review)
+    client.call(
+        "register",
+        review=client.review,
+        source=(slot / "program.py").read_text(),
+        metadata={k: v for k, v in manifest.items() if k != "version"},
+        resume=bool(resume),
+    )
     publish(
         authorization="等待授权", stage="等待授权", message="请在交易服务端审核本次运行"
     )
+    from time import monotonic
+
+    deadline = monotonic() + 600
     while not stop.is_set():
+        if monotonic() >= deadline:
+            raise PermissionError("REVIEW_TIMEOUT")
         try:
+            publish()
             result = client.call("check")
             publish(authorization="已授权", until=result["expires"])
             return client
@@ -124,6 +136,7 @@ def authorize():
             if str(exc) != "NO_GRANT":
                 raise
         stop.wait(2)
+    client.call("retire")
     return None
 
 
@@ -168,8 +181,7 @@ def run():
         get_all_accounts=accounts,
         stopping=stop,
     )
-    if "account" not in manifest:
-        engine.observer.isolated_source = (slot / "program.py").read_text()
+    engine.observer.isolated_source = (slot / "program.py").read_text()
     engine.send_order = engine.cancel_order = main.send_order = main.cancel_order = (
         gateway.send_order
     ) = gateway.cancel_order = denied
@@ -181,8 +193,6 @@ def run():
             event("策略脚本异常 " + type(sys.exc_info()[1]).__name__)
 
     engine.write_log = log
-    if "account" in manifest:
-        sys.path.insert(0, str(slot))
     db.execute(
         "create table if not exists runs(id TEXT PRIMARY KEY,version TEXT,start INTEGER,finish INTEGER,result TEXT)"
     )
@@ -223,9 +233,18 @@ def run():
             engine.strategy_thread.join(1)
     except Exception as exc:
         failed.append(True)
-        event("运行中止 " + type(exc).__name__)
+        reason = {
+            "EXPIRED": "授权过期",
+            "REVOKED": "授权已撤销",
+            "DENIED": "授权被拒绝",
+            "REVIEW_TIMEOUT": "审核超时",
+            "ACCOUNT_NOT_READY": "账户核验失败",
+            "RECOVERY_REQUIRES_REVIEW": "恢复核对未通过",
+            "STRATEGY_DISABLED": "交易授权未开放",
+        }.get(str(exc), "授权或通信异常")
+        event(reason + "，停止策略，不自动撤单或平仓")
         publish(
-            fault="恢复核对未通过" if resume and client else "授权或连接不可用",
+            fault=reason,
             authorization="不可用",
         )
     finally:

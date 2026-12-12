@@ -148,6 +148,53 @@ with TemporaryDirectory() as directory, chdir(directory):
 
             server.asyncio.sleep = resumed
             assert client.post(url + "version1", headers=headers).status_code == 200
+            server.asyncio.sleep = installed
+            admin.CATALOG.write_text(
+                json.dumps(
+                    dict(
+                        at=time.time(),
+                        gateway="TEST",
+                        symbols=["A.LOCAL"],
+                        state="READY",
+                        declaration=dict(
+                            account="LAB", types=["LIMIT"], sides=["LONG:OPEN"]
+                        ),
+                    )
+                )
+            )
+            info = dict(
+                name="draft",
+                gateway="TEST",
+                symbol="A.LOCAL",
+                permissions=["market.read", "submit"],
+                account="LAB",
+                rules={
+                    "A.LOCAL": dict(
+                        types=["LIMIT"],
+                        sides=["LONG:OPEN"],
+                        max_volume="1",
+                        max_total_volume="2",
+                        limit_range=["1", "2"],
+                    )
+                },
+            )
+            good = (
+                "STRATEGY="
+                + repr(info)
+                + "\nraise AssertionError()\ndef run(engine): pass"
+            )
+            saved = client.post(base + "api/source", content=good, headers=headers)
+            assert saved.status_code == 200, saved.text
+            rows[-1].update(
+                alive=False, state="已停止", requiresReview=True, approval=""
+            )
+            assert (
+                client.post(
+                    base + "api/" + saved.json()["id"] + "/start", headers=headers
+                ).status_code
+                == 403
+            )
+            assert not list(server.queue.iterdir())
         assert "scenarios.js" not in client.get(base).text
         assert client.get(base + "app.js").status_code == 200
         assert client.get(base + "style.css").status_code == 200

@@ -260,6 +260,10 @@ def snapshot():
                 name=manifest["name"],
                 installation=directory.name,
                 strategyVersion=manifest["version"],
+                requiresReview="account" in manifest,
+                approval=os.environ.get("APPROVAL_ORIGIN", "")
+                if "account" in manifest
+                else "",
                 kind="长期",
                 age=mode + " · " + manifest["version"][:8],
                 state=stage,
@@ -414,6 +418,11 @@ async def action(request: Request, slot: str, action: str):
         )
     else:
         starting = action in ("start", "resume")
+        if starting and item.get("requiresReview"):
+            if not item["approval"]:
+                raise HTTPException(403, detail="生产审批关闭，交易策略不可运行")
+            if request.query_params.get("installation") != item["installation"]:
+                raise HTTPException(409, detail="版本已变化，请重新审核")
         if action == "resume" and (
             not item.get("hasState")
             or request.query_params.get("installation") != item["installation"]

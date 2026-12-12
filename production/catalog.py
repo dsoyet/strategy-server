@@ -29,6 +29,24 @@ try:
         trading=False,
         permissions=["market.read", "account.read"],
     )
+    status = snap["status"]
+    sides = {
+        "qmt": ["LONG:OPEN", "SHORT:CLOSE"],
+        "binance_spot": ["LONG:NONE", "SHORT:NONE"],
+    }
+    kind = status.get("kind")
+    if (
+        kind in sides
+        and status.get("authenticated")
+        and status.get("account_initialized")
+        and status.get("trading_account")
+    ):
+        data["declaration"] = dict(
+            kind=kind,
+            account=status["trading_account"],
+            types=["LIMIT"],
+            sides=sides[kind],
+        )
     Path("catalog.tmp").write_text(json.dumps(data))
     Path("catalog.tmp").replace("catalog.json")
 finally:

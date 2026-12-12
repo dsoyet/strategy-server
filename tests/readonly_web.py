@@ -91,6 +91,22 @@ with sync_playwright() as pw:
         for text in ("全新启动", "恢复运行"):
             expect(page.get_by_text(text, exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        live[0].send(
+            json.dumps({"items": [item | dict(requiresReview=True, approval="")]})
+        )
+        expect(page.locator("main")).to_contain_text("生产审批与交易执行已关闭")
+        expect(page.get_by_text("启动策略", exact=True)).to_have_count(0)
+        live[0].send(
+            json.dumps(
+                {
+                    "items": [
+                        item
+                        | dict(requiresReview=True, approval="https://review.invalid")
+                    ]
+                }
+            )
+        )
+        expect(page.get_by_text("审核并运行", exact=True)).to_be_visible()
         assert not errors, errors
         page.close()
         print(width, "production passed")

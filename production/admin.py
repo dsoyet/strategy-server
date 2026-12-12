@@ -24,6 +24,7 @@ def valid(slot):
         "home",
         "history",
         "system",
+        "channel_probe",
     }
 
 
@@ -118,6 +119,59 @@ def catalog():
     raise ValueError("合约目录暂不可用，请稍后重试")
 
 
+def validate_scope(info, caps):
+    from decimal import Decimal
+
+    def amount(value):
+        if (
+            not isinstance(value, str)
+            or not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,12})?", value)
+            or Decimal(value) <= 0
+        ):
+            raise ValueError("数量和价格必须使用正十进制字符串")
+        return Decimal(value)
+
+    policy = caps.get("declaration") or {}
+    if (
+        not info.get("account")
+        or info["account"] != policy.get("account")
+        or caps.get("state") != "READY"
+    ):
+        raise ValueError("交易账户不可核实")
+    if not re.fullmatch("[A-Za-z0-9_.:-]{1,128}", info["account"]):
+        raise ValueError("交易账户标识")
+    for rule in info.get("rules", {}).values():
+        if not isinstance(rule, dict) or set(rule) != {
+            "types",
+            "sides",
+            "max_volume",
+            "max_total_volume",
+            "limit_range",
+        }:
+            raise ValueError("请完整声明交易风险范围")
+        for key in ("types", "sides"):
+            values = rule[key]
+            if (
+                not isinstance(values, list)
+                or not values
+                or len(set(values)) != len(values)
+                or not set(values) <= set(policy[key])
+            ):
+                raise ValueError("不支持的方向或委托类型")
+        if amount(rule["max_volume"]) > amount(rule["max_total_volume"]):
+            raise ValueError("单笔数量超过累计上限")
+        limits = rule["limit_range"]
+        if "LIMIT" in rule["types"]:
+            if (
+                not isinstance(limits, list)
+                or len(limits) != 2
+                or amount(limits[0]) > amount(limits[1])
+            ):
+                raise ValueError("限价范围无效")
+        elif limits is not None:
+            raise ValueError("市价单不能保证成交价格")
+
+
 def parse(source, caps):
     if not isinstance(source, str) or len(source.encode()) > LIMIT:
         raise ValueError("源码过长")
@@ -151,6 +205,11 @@ def parse(source, caps):
             and node is not meta[0].targets[0]
         ):
             raise ValueError("重复声明 STRATEGY")
+    for node in ast.walk(meta[0].value):
+        if isinstance(node, ast.Dict):
+            keys = [ast.literal_eval(k) for k in node.keys]
+            if not all(isinstance(k, str) for k in keys) or len(set(keys)) != len(keys):
+                raise ValueError("元数据包含非法或重复字段")
     info = ast.literal_eval(meta[0].value)
     if len(info) != len(meta[0].value.keys):
         raise ValueError("元数据包含重复字段")
@@ -160,7 +219,7 @@ def parse(source, caps):
         or "account" in info
         or "rules" in info
     ):
-        raise ValueError("Web 仅支持行情与只读账户快照")
+        validate_scope(info, caps)
     if not set(info.get("symbols", [info.get("symbol")])) <= set(caps["symbols"]):
         raise ValueError("存在当前区域合约目录中没有的合约")
     return info
