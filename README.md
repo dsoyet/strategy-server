@@ -1,6 +1,6 @@
 # Strategy Server
 
-[STRATEGY_API.md · AI 单文件策略编写契约](STRATEGY_API.md) · [Phase 5B 上线与验收](PHASE5B.md)
+[STRATEGY_API.md · AI 单文件策略编写契约](STRATEGY_API.md) · [Phase 6A 常驻身份与隔离审批验收](PHASE6A.md) · [Phase 5B 上线与验收](PHASE5B.md)
 
 纯行情驱动使用 `engine.quotes()`。需要休市唤醒、定期检查或按时退出时，使用 `engine.wait_quote(timeout=1.0)`，参见 [混合驱动示例](STRATEGY_API.md#wait-quote)。
 

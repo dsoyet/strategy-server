@@ -222,7 +222,7 @@ def test(folder):
         assert reviewer.send("approve", "0") == 403
         rejected(client, "NO_GRANT")
         reviewer.open(client)
-        assert reviewer.send("approve") == 303
+        assert reviewer.send("approve") == 200
         assert reviewer.send("approve") == 403
         assert 1490 < client.call("check")["expires"] - time() <= 1500
         del reviewer
@@ -264,11 +264,16 @@ def test(folder):
             )
             register(regional)
             web2 = Reviewer(StrategyOrders(remote, secondary))
-            web2.open(regional)
-            assert web2.send("approve", "15") == 303
-            assert regional.call("check")["ok"]
-            web2.open(regional)
-            assert web2.send("revoke") == 303
+            if "--browser" in sys.argv:
+                from review_browser import browser_flow
+
+                browser_flow(web2, regional)
+            else:
+                web2.open(regional)
+                assert web2.send("approve", "15") == 200
+                assert regional.call("check")["ok"]
+                web2.open(regional)
+                assert web2.send("revoke") == 200
             rejected(regional, "REVOKED")
             assert client.call("check")["ok"]
         finally:
@@ -311,12 +316,12 @@ def test(folder):
         gate.trader.order_stock.assert_called_once()
         gate.trader.cancel_order_stock_sysid.assert_called_once()
         reviewer.open(client)
-        assert reviewer.send("revoke") == 303
+        assert reviewer.send("revoke") == 200
         other = StrategyClient(worker, binding(manifest, "case", uuid4().hex, "test"))
         register(other)
         rejected(other, "NO_GRANT")
         reviewer.open(other)
-        assert reviewer.send("deny") == 303
+        assert reviewer.send("deny") == 200
         rejected(other, "DENIED")
         stopped = StrategyClient(worker, binding(manifest, "case", uuid4().hex, "test"))
         register(stopped)
@@ -328,7 +333,7 @@ def test(folder):
         )
         register(expiring)
         reviewer.open(expiring)
-        assert reviewer.send("approve", "1") == 303
+        assert reviewer.send("approve", "1") == 200
         with closing(orders.connect()) as db, db:
             db.execute(
                 "UPDATE strategy_grants SET expires=0 WHERE run=?", (expiring.run,)
