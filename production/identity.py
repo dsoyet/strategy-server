@@ -31,7 +31,6 @@ if sys.argv[1] == "serve" and local:
     cfg.update(rpc=host, gateway=os.environ["GATE"])
     serve(cfg, persistent=True)
 elif sys.argv[1] == "probe":
-    sys.argv.append(cfg["instance"])
     probe(cfg)
 else:
     raise SystemExit(2)
