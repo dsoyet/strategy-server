@@ -1,0 +1,6 @@
+{
+  "name": "BTC 买卖价差",
+  "gateway": "BINANCE_SPOT_LIVE",
+  "symbol": "BTCUSDT_SPOT_BINANCE.GLOBAL",
+  "permissions": ["market.read"]
+}

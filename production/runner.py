@@ -6,6 +6,7 @@ import signal
 import sqlite3
 import sys
 import threading
+from types import SimpleNamespace
 from datetime import datetime
 from pathlib import Path
 from time import monotonic, time
@@ -20,8 +21,20 @@ from vnpy_scripttrader import ScriptTraderApp
 
 gate = os.environ["GATE"]
 address = "tcp://" + os.environ["RPC_HOST"]
-slot = Path("/etc/strategy") / sys.argv[1]
-symbol = (slot / "symbol").read_text().strip()
+slot = (Path("/etc/strategy") / sys.argv[1]).resolve(strict=True)
+manifest = json.loads((slot / "manifest.json").read_text())
+from production.admin import validate
+
+if (
+    validate(
+        {k: v for k, v in manifest.items() if k != "version"},
+        (slot / "program.py").read_text(),
+        gate,
+    )
+    != manifest["version"]
+):
+    raise RuntimeError("version mismatch")
+symbol = manifest["symbol"]
 stop = threading.Event()
 signal.signal(signal.SIGTERM, lambda *_: stop.set())
 db = sqlite3.connect(
@@ -32,6 +45,9 @@ view = {
     "start": datetime.now().strftime("%m-%d %H:%M:%S"),
     "version": os.environ["REVISION"],
     "events": [],
+    "installation": slot.name,
+    "strategyVersion": manifest["version"],
+    "run": os.environ["INVOCATION_ID"],
     "rpc": False,
 }
 lock = threading.RLock()
@@ -139,9 +155,36 @@ def run():
     gateway = add_remote(main, gate)
     engine = main.add_app(ScriptTraderApp)
     engine.lease = None
-    engine.quotes = lambda: quotes(engine, gateway)
-    engine.ui = publish
-    engine.event = event
+
+    def ui(**changes):
+        if changes.keys() - {
+            "stage",
+            "message",
+            "metrics",
+            "series",
+            "window",
+            "steps",
+            "completed",
+            "table",
+        }:
+            raise ValueError("invalid UI fields")
+        publish(**changes, rpc=True, fault=None)
+
+    def accounts():
+        if "account.read" not in manifest["permissions"]:
+            raise PermissionError("account.read")
+        return tuple(
+            a for a in engine.get_all_accounts() or () if a.gateway_name == gate
+        )
+
+    stream = quotes(engine, gateway)
+    engine.observer = SimpleNamespace(
+        quotes=lambda: stream,
+        ui=ui,
+        event=event,
+        get_all_accounts=accounts,
+        stopping=stop,
+    )
     engine.send_order = engine.cancel_order = main.send_order = main.cancel_order = (
         gateway.send_order
     ) = gateway.cancel_order = denied
@@ -154,13 +197,22 @@ def run():
 
     engine.write_log = log
     sys.path.insert(0, str(slot))
-    event("只读启动")
+    db.execute(
+        "create table if not exists runs(id TEXT PRIMARY KEY,version TEXT,start INTEGER,finish INTEGER,result TEXT)"
+    )
+    db.execute(
+        "insert into runs(id,version,start) values(?,?,unixepoch())",
+        (view["run"], manifest["version"]),
+    )
+    event("只读启动 · " + manifest["version"][:12])
     try:
-        engine.start_strategy(str(slot / "watch.py"))
+        engine.start_strategy(str(Path(__file__).with_name("bridge.py")))
         while engine.strategy_thread.is_alive():
             publish()
             engine.strategy_thread.join(1)
     finally:
+        if engine.strategy_thread and engine.strategy_thread.is_alive():
+            stop.set()
         engine.stop_strategy()
         if engine.lease:
             try:
@@ -172,6 +224,10 @@ def run():
     publish(
         result="异常退出" if failed else "已停止" if stop.is_set() else "正常结束",
         rpc=False,
+    )
+    db.execute(
+        "update runs set finish=unixepoch(),result=? where id=?",
+        (view["result"], view["run"]),
     )
     return int(bool(failed))
 

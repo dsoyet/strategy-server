@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import time
 from pathlib import Path
+from production.admin import valid, unit, SYSTEMCTL
 
 import httpx
 import jwt
@@ -25,7 +26,7 @@ base = "/strategy/"
 callback_url = origin + base + "callback"
 web = Path(__file__).resolve().parent.parent / "web"
 config = Path("/etc/strategy")
-state = Path("/var/lib")
+state = Path("/run/strategy-views")
 queue = Path("/run/strategy-control")
 db = sqlite3.connect("manager.sqlite", isolation_level=None)
 db.executescript("""
@@ -193,30 +194,53 @@ async def static(asset: str, request: Request):
 
 def snapshot():
     items = []
-    for slot in ("a", "b"):
-        script = config / slot / "watch.py"
-        if not script.is_file():
-            continue
-        symbol = (script.parent / "symbol").read_text().strip()
-        path = state / ("strategy-" + slot) / "view.json"
-        data = json.loads(path.read_text()) if path.exists() else {}
-        status = subprocess.check_output(
+    entries = [p for p in sorted(config.iterdir()) if valid(p.name) and p.is_symlink()]
+    statuses = {}
+    if entries:
+        rows = subprocess.check_output(
             [
-                "systemctl",
+                SYSTEMCTL,
                 "show",
                 "-p",
-                "ActiveState",
-                "--value",
-                "strategy-" + slot + ".service",
+                "Id,ActiveState,InvocationID",
+                *[unit(p.name) for p in entries],
             ],
-            timeout=3,
             text=True,
-        ).strip()
-        alive = status in ("active", "activating", "deactivating")
+            timeout=5,
+        )
+        for group in rows.strip().split("\n\n"):
+            fields = dict(line.split("=", 1) for line in group.splitlines())
+            statuses[fields["Id"]] = fields
+    for entry in entries:
+        slot = entry.name
+        try:
+            directory = entry.resolve(strict=True)
+        except FileNotFoundError:
+            continue
+        manifest = json.loads((directory / "manifest.json").read_text())
+        script = directory / "program.py"
+        path = state / slot / "view.json"
+        status = statuses[unit(slot)]
+        alive = status["ActiveState"] in ("activating", "active", "deactivating")
+        try:
+            with os.fdopen(
+                os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            ) as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError):
+            data = {"fault": "快照读取失败"}
+        if data.get("installation") != directory.name or (
+            alive and data.get("run") != status.get("InvocationID")
+        ):
+            data = {}
         old = time.time() - data.get("heartbeat", 0) > 8
         if alive and old:
             data = dict(fault="等待进程心跳", rpc=False)
-        archived = db.execute("SELECT 1 FROM archive WHERE slot=?", (slot,)).fetchone()
+        archived = db.execute(
+            "SELECT 1 FROM archive WHERE slot=?", (directory.name,)
+        ).fetchone()
         result = data.get("result", "异常退出" if data else "")
         stage = (
             ("异常" if data.get("fault") else "运行中")
@@ -227,9 +251,11 @@ def snapshot():
             dict(
                 data,
                 id=slot,
-                name=symbol + " · " + slot.upper(),
+                name=manifest["name"],
+                installation=directory.name,
+                strategyVersion=manifest["version"],
                 kind="长期",
-                age="只读",
+                age="只读 · " + manifest["version"][:8],
                 state=stage,
                 alive=alive,
                 health=data.get("fault") or "心跳正常",
@@ -275,19 +301,25 @@ async def action(request: Request, slot: str, action: str):
             "INSERT OR IGNORE INTO archive VALUES(?)"
             if action == "archive"
             else "DELETE FROM archive WHERE slot=?",
-            (slot,),
+            (item["installation"],),
         )
     else:
         if item["state"] == "已归档" or item["alive"] == (action == "start"):
             raise HTTPException(409)
-        (queue / (action + "-" + slot)).touch()
+        request_path = queue / f"{action}.{slot}.{item['installation']}"
+        request_path.touch(exist_ok=True)
         for _ in range(100):
             await asyncio.sleep(0.2)
-            if not (queue / (action + "-" + slot)).exists():
+            if not request_path.exists():
                 break
-        if next(i for i in snapshot()["items"] if i["id"] == slot)["alive"] != (
-            action == "start"
-        ):
+        if next(
+            (
+                i["alive"]
+                for i in snapshot()["items"]
+                if i["id"] == slot and i["installation"] == item["installation"]
+            ),
+            None,
+        ) != (action == "start"):
             raise HTTPException(503, detail="进程状态未确认")
     return dict(snapshot(), id=slot)
 
@@ -298,12 +330,21 @@ async def ws(sock: WebSocket):
         return await sock.close()
     await sock.accept()
     try:
-        first = True
+        previous = None
         while session(sock):
-            await sock.send_json(snapshot())
-            if first:
+            data = snapshot()
+            await sock.send_json(data)
+            current = [(item["installation"], item["state"]) for item in data["items"]]
+            if current != previous:
                 check("ws")
-                first = False
+                print(
+                    "WS instances",
+                    len(current),
+                    "running",
+                    sum(item["alive"] for item in data["items"]),
+                    flush=True,
+                )
+                previous = current
             await asyncio.sleep(1)
         await sock.close(4401)
     except (WebSocketDisconnect, OSError):

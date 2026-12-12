@@ -23,15 +23,16 @@ let
     LimitCORE = 0;
     UMask = "0027";
   };
-  slots = [ "strategy-a" "strategy-b" ];
+  admin = pkgs.writeShellScript "strategy-admin" ''
+    export GATE=${lib.escapeShellArg gateway}
+    exec ${py} -I -B ${release}/production/admin.py "$@"
+  '';
   queue = "/run/strategy-control";
 in {
   users.groups.strategy-view = {};
   users.groups.strategy-web = {};
-  users.users = lib.genAttrs slots (_: {
-    isSystemUser = true;
-    group = "strategy-view";
-  }) // {
+  environment.etc."strategy-admin".source = admin;
+  users.users = {
     strategy-web = {
       isSystemUser = true;
       group = "strategy-web";
@@ -41,30 +42,33 @@ in {
   systemd.tmpfiles.rules = [
     "d ${queue} 0700 strategy-web strategy-web -"
     "d /etc/strategy 0755 root root -"
+    "d /var/lib/private/strategy-runs 0755 root root -"
   ];
   systemd.paths.strategy-control = {
     wantedBy = [ "multi-user.target" ];
-    pathConfig.PathExists = [ "${queue}/start-a" "${queue}/start-b" "${queue}/stop-a" "${queue}/stop-b" ];
+    pathConfig.DirectoryNotEmpty = queue;
   };
-  systemd.services = lib.genAttrs slots (name: let slot = lib.removePrefix "strategy-" name; in {
-    restartIfChanged = false;
-    stopIfChanged = false;
-    unitConfig.ConditionPathExists = "/etc/strategy/${slot}/watch.py";
-    environment = environment // { RPC_HOST = rpcHost; HOME = "/var/lib/${name}"; };
-    serviceConfig = common // {
-      User = name;
-      InaccessiblePaths = [ ("-/var/lib/strategy-" + (if slot == "a" then "b" else "a")) ];
-      StateDirectory = name;
-      StateDirectoryMode = "0750";
-      WorkingDirectory = "/var/lib/${name}";
-      ExecStart = "${py} -B -P -u -m production.runner ${slot}";
-      TimeoutStopSec = 55;
-      Restart = "no";
-      IPAddressDeny = "any";
-      IPAddressAllow = rpcHost;
-      MemoryMax = "640M";
+  systemd.services = {
+    "strategy-run@" = {
+      restartIfChanged = false;
+      stopIfChanged = false;
+      unitConfig.ConditionPathExists = "/etc/strategy/%i/program.py";
+      environment = environment // { RPC_HOST = rpcHost; HOME = "/var/lib/strategy-runs/%i"; };
+      serviceConfig = common // {
+        DynamicUser = true;
+        User = "ss-%i";
+        Group = "strategy-view";
+        StateDirectory = "strategy-runs/%i";
+        StateDirectoryMode = "0750";
+        WorkingDirectory = "/var/lib/strategy-runs/%i";
+        ExecStart = "${py} -B -P -u -m production.runner %i";
+        TimeoutStopSec = 55;
+        Restart = "no";
+        IPAddressDeny = "any";
+        IPAddressAllow = rpcHost;
+        MemoryMax = "640M";
+      };
     };
-  }) // {
     strategy-web = {
       wantedBy = [ "multi-user.target" ];
       path = [ pkgs.systemd ];
@@ -75,23 +79,14 @@ in {
         StateDirectoryMode = "0700";
         WorkingDirectory = "/var/lib/strategy-web";
         ReadWritePaths = [ queue ];
+        BindReadOnlyPaths = [ "/var/lib/private/strategy-runs:/run/strategy-views" ];
         ExecStart = "${py} -B -P -u -m uvicorn production.server:app --host 127.0.0.1 --port 18876 --no-access-log --no-proxy-headers";
         Restart = "on-failure";
       };
     };
     strategy-control = {
       serviceConfig.Type = "oneshot";
-      script = ''
-        for slot in a b; do
-          for op in start stop; do
-            file="${queue}/$op-$slot"
-            if test -f "$file"; then
-              ${pkgs.systemd}/bin/systemctl "$op" "strategy-$slot.service" || true
-              rm -f -- "$file"
-            fi
-          done
-        done
-      '';
+      serviceConfig.ExecStart = "${admin} drain";
     };
   };
   services.caddy.virtualHosts.${site}.extraConfig = lib.mkBefore (builtins.readFile ./route.caddy);
