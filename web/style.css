@@ -114,3 +114,7 @@ details{padding:0 16px}
 th,td{padding:9px 6px;font-size:12px}
 }
 @media(max-width:380px){.filters button{padding:6px 8px}.spark{width:21%}.card{padding:12px}}
+
+dialog.review{color:inherit;width:min(480px,92vw);border:1px solid var(--line);border-radius:12px;padding:22px;overflow-wrap:anywhere}
+dialog.review::backdrop{background:#15243955}
+dialog.review .actions{justify-content:flex-end;margin-top:16px}

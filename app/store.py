@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from time import time
@@ -6,11 +7,12 @@ from uuid import uuid4
 
 from common import DATA, ROOT, VERSION, stamp
 
-# Only packaged, read-only exercises can be started. No executable input from HTTP.
+# Only packaged exercises can be started. No executable input from HTTP.
 CATALOG = {
     "watch": ("模拟价格跟踪", "长期", 0),
     "sample": ("行情采样", "一次性", 8),
     "fault": ("异常恢复演练", "一次性", 4),
+    "paper": ("限价交易演练", "一次性", 0),
 }
 RESULTS = {
     "finished": "自然结束",
@@ -57,11 +59,16 @@ def record(c, rid, text, kind="event"):
     )
 
 
-def reserve(c, key):
+def reserve(c, key, approval=None):
     if key not in CATALOG:
         raise ValueError("未知策略")
-    rid = uuid4().hex
-    source = (ROOT / "app/observer.py").read_text(encoding="utf-8")
+    if key == "paper":
+        if not approval:
+            raise ValueError("需要独立授权")
+        rid, source = approval["run"], approval["source"]
+    else:
+        rid = uuid4().hex
+        source = (ROOT / "app/observer.py").read_text(encoding="utf-8")
     param = c.execute("SELECT value FROM settings WHERE strategy=?", (key,)).fetchone()
     c.execute(
         "INSERT INTO runs(id,strategy,version,source,started,param) VALUES (?,?,?,?,?,?)",
@@ -92,7 +99,14 @@ def project():
         config = dict(c.execute("SELECT strategy,value FROM settings"))
         items = []
         seen = set()
-        for row in [*rows(c), *({"strategy": k, "id": None} for k in CATALOG)]:
+        for row in [
+            *rows(c),
+            *(
+                {"strategy": k, "id": None}
+                for k in CATALOG
+                if k != "paper" or os.getenv("PAPER_CONTROL")
+            ),
+        ]:
             key, rid = row["strategy"], row["id"]
             name, kind, default = CATALOG[key]
             archived = bool(rid and row["archived"])
@@ -164,5 +178,12 @@ def project():
                         s["log"] = "\n".join(
                             stamp(t) + " " + x for t, x in reversed(data)
                         )
+            if key == "paper":
+                from authorization import CODE
+                from authorization import project as paper_view
+
+                if not rid:
+                    s["source"] = CODE.read_text(encoding="utf-8")
+                paper_view(s)
             items.append(s)
         return items

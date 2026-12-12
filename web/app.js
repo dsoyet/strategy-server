@@ -1,4 +1,8 @@
 const main = document.querySelector('main')
+if(window.managed && /^#session=[a-f0-9]{64}$/.test(location.hash)){
+  sessionStorage.paper=location.hash.slice(9)
+  history.replaceState(null,'','#paper')
+}
 let list = window.managed ? [] : JSON.parse(sessionStorage.snapshots || 'null') || strategies
 let manager, offline = true
 let filter = '全部'
@@ -76,7 +80,8 @@ function system(){
 function detail(s){
   const archived = s.state==='已归档', stopped = s.state==='已停止'
   const actions = archived?button('恢复归档','restore'):stopped?
-    (window.managed&&!s.end?'':button('归档','archive'))+(!window.managed&&(s.fault||s.settled)?'':button('启动策略','start','primary')):button('停止策略','stop')
+    (window.managed&&!s.end?'':button('归档','archive'))+(!window.managed&&(s.fault||s.settled)?'':button(s.paper?'审核并启动':'启动策略','start','primary')):
+    (s.grant==='ACTIVE'?button('撤销授权','revoke'):'')+button('停止策略','stop')
   const steps = s.steps?.map((x,i)=>`<li class="${i<s.completed?'done':i===s.completed&&!stopped&&!archived?'now':''}">${esc(x)}</li>`).join('')
   const events = s.events?.map(([t,x])=>`<div class="event"><small>${esc(t)}</small>${esc(x)}</div>`).join('')
   const param = s.param ? `<form><label>${esc(s.param[0])} <input aria-label="交易参数" type="number" step="any" min="0.000001" required value="${s.next??s.param[1]}" ${archived?'disabled':''}></label>
@@ -85,7 +90,8 @@ function detail(s){
     heading(s.name,'<div class="actions">'+actions+'</div>')+
     `<div class="meta">${badge(s.state)}　${s.kind} · ${archived?esc(s.start)+' — '+esc(s.end):esc(s.age)}</div>
     <section class="panel" data-state="${s.state}">${(archived||stopped)&&!s.settled&&s.metrics?.length?"<p>停止时快照 · 非结算结果</p>":""}<div class="numbers">${metrics(s.metrics)}</div>
-    <div class="message">${status(s)}</div>${s.state!=='运行中'?risk(s):''}
+    <div class="message">${status(s)}</div>${s.state!=='运行中'||s.paper?risk(s):''}
+    ${s.grant?'<small>模拟授权 · '+esc(s.grant==='ACTIVE'&&!s.alive?'已停止':({ACTIVE:'有效至 '+s.until,REVOKED:'已撤销',EXPIRED:'已到期',INSTANCE_CHANGED:'已失效'})[s.grant]||'已失效')+'</small>':''}
     ${s.fault?'<p class="loss">'+esc(s.faultHint||s.fault)+'</p>':''}</section>
     <div class="columns">${chart(s)}${panel('执行进度',steps?'<ol>'+steps+'</ol>':'')}</div>`+
     (s.table?panel('组合明细',table(...s.table)):'')+panel('最近动态',events)+
@@ -175,6 +181,8 @@ function update(data){
 }
 async function execute(s,action,value){
   if(offline||!s)return
+  if(s.paper&&action==='start')return paperAction('review')
+  if(s.paper&&action==='revoke')return paperAction('revoke',s.id)
   try{
     const res=await fetch('/api/'+s.id+'/'+action+(value?'?value='+value:''),{method:'POST',headers:{'X-Strategy':'local'}})
     const data=await res.json()
@@ -183,6 +191,42 @@ async function execute(s,action,value){
     update(data)
   }catch(error){
     document.querySelector('.demo').textContent=error.message
+  }
+}
+async function paperAction(action,run=''){
+  try{
+    const res=await fetch('/paper/'+action+'?run='+encodeURIComponent(run),{
+      method:'POST',headers:{'X-Paper':sessionStorage.paper||''}})
+    const data=await res.json()
+    if(!res.ok)throw Error(data.detail||'请检查模拟环境')
+    if(action!=='review'){
+      if(data.id) location.hash=data.id
+      update(data)
+      return
+    }
+    const {scope:p,binding:b}=data.spec
+    const dialog=document.createElement('dialog')
+    dialog.className='review'
+    dialog.innerHTML=`<h3>本次模拟交易授权</h3>
+      <p>${esc(p.gateway)} · ${esc(p.account)} · ${esc(p.symbol)}</p>
+      <p>${p.actions.includes('cancel')?'限价买入、撤销本实例委托':'仅限价买入'}，有效 ${p.seconds} 秒。范围内自动执行，不逐笔确认。</p>
+      <p>价格 ${p.min_price}–${p.max_price}，单笔最多 ${p.max_qty} 手，累计最多 ${p.max_orders} 笔，持仓加挂单最多 ${p.max_exposure} 手。按合约乘数计算的累计委托金额上限 ${p.max_notional} USD。</p>
+      <p>停止或撤权不会平仓或撤销挂单。</p>
+      ${fold('审核源码与依赖','<pre>'+esc(data.source)+'\n'+esc(JSON.stringify(b,null,2))+'</pre>')}
+      <small>实例 ${esc(data.run)}</small>
+      <form method="dialog" class="actions"><button value="cancel">取消</button><button value="approve" class="primary">授权并启动</button></form>`
+    document.body.append(dialog)
+    dialog.onclose=()=>{
+      dialog.remove()
+      if(dialog.returnValue==='approve')paperAction('approve',data.run)
+    }
+    dialog.showModal()
+  }catch(error){
+    const message=document.createElement('p')
+    message.className='loss'
+    message.textContent=error.message
+    main.before(message)
+    setTimeout(()=>message.remove(),6000)
   }
 }
 function connect(){

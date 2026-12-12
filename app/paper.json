@@ -1,0 +1,13 @@
+{
+  "gateway": "SIM_A",
+  "account": "USD",
+  "symbol": "SIM_A_SYMBOL.LOCAL",
+  "actions": ["buy", "cancel"],
+  "min_price": 90,
+  "max_price": 105,
+  "max_qty": 1,
+  "max_orders": 3,
+  "max_exposure": 2,
+  "max_notional": 3000,
+  "seconds": 300
+}

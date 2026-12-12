@@ -2,6 +2,18 @@
 
 个人策略管理 · 已验收的 [UI 基线](https://github.com/dsoyet/strategy-server/tree/ui-v1) 与 [Phase 2 隔离实验](PHASE2.md)。[架构调查](RESEARCH.md) · [界面规范](AGENTS.md) · [模拟声明](web/scenarios.js)
 
+## Phase 3B 策略授权演练
+
+[完整实验报告](PHASE3B.md) · [策略脚本](app/paper.py) · [权限声明](app/paper.json)
+
+按下方说明准备依赖，相邻 Trading Server 需要包含 850be05。用以下命令启动本地独立模拟环境，浏览器将打开 8767 授权会话。
+
+```powershell
+../trading-server/.venv/Scripts/python.exe -B app/sandbox.py
+```
+
+点击「审核并启动」核对本次实例、源码和权限。授权后自动模拟成交、挂单和撤单。每个新运行实例独立审核。停止或撤权不会平仓或撤单。退出前先在页面停止策略，然后在启动器终端按 Ctrl+C。请勿转发启动链接。该实验只支持本机受信示例，不连接真实账户。
+
 ## Phase 3A 本地运行
 
 [实验报告和复现方法](PHASE3A.md) · [本地运行界面](http://127.0.0.1:8766/)

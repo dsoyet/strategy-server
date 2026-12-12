@@ -1,6 +1,7 @@
 """Independent, trading-disabled Trading Server fixture. Ctrl+C or terminate to stop."""
 
 import json
+import os
 import socket
 import time
 from datetime import UTC, datetime
@@ -32,7 +33,8 @@ def main():
         from common import endpoints
 
         endpoints()
-        (home / "settings.json").write_text("{}")
+        paper = bool(os.getenv("PAPER_CONTROL"))
+        (home / "settings.json").write_text(json.dumps({"empty": paper}))
         path = home / "config.json"
         path.write_text(
             json.dumps(
@@ -61,6 +63,11 @@ def main():
 
             gate = runtime.main.gateways[GATE]
             gate.unsubscribe = lambda req: None
+            if paper:
+                from authorization import PATH, control, inspect_run
+                from trading_server.strategy_sim import PaperDesk
+
+                desk = PaperDesk(runtime, PATH, control(), inspect_run)
             while not (home / "quit").exists():
                 with runtime.mutex:
                     active = (GATE, SYMBOL) in runtime.market_leases.upstream
@@ -82,7 +89,12 @@ def main():
                         )
                     )
                 print(json.dumps(stats), flush=True)
-                time.sleep(1)
+                if paper:
+                    for _ in range(5):
+                        desk.pump()
+                        time.sleep(0.2)
+                else:
+                    time.sleep(1)
         finally:
             runtime.close()
             (home / "quit").unlink(missing_ok=True)

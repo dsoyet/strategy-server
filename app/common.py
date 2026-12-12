@@ -15,7 +15,7 @@ sys.path[:0] = [
     str(ROOT / ".venv/script"),
     str(ROOT.parent / "trading-server/src"),
 ]
-VERSION = "3A.1"
+VERSION = "3B.1" if os.getenv("PAPER_CONTROL") or os.getenv("PAPER_RUN_KEY") else "3A.1"
 GATE = "SIM_A"
 SYMBOL = "SIM_A_SYMBOL.LOCAL"
 
