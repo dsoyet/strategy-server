@@ -176,7 +176,7 @@ window.onhashchange=()=>{render();window.scrollTo(0,0)}
 function update(data){
   manager=data
   list=data.items
-  document.querySelector('.demo').textContent=offline?'连接中断 · 最后快照':data.error?'进程核对异常':window.production?'只读 · 实盘未授权':'模拟数据'
+  document.querySelector('.demo').textContent=offline?'连接中断 · 最后快照':data.error?'进程核对异常':window.production?data.version:'模拟数据'
   render()
 }
 async function execute(s,action,value){

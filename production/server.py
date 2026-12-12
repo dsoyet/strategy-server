@@ -247,6 +247,10 @@ def snapshot():
             if alive
             else ("已归档" if archived else "已停止")
         )
+        mode = "只读"
+        if "account" in manifest:
+            mode = "策略交易" if "submit" in manifest["permissions"] else "只读"
+            mode += " · " + (data.get("authorization", "未授权") if alive else "未授权")
         items.append(
             dict(
                 data,
@@ -255,12 +259,12 @@ def snapshot():
                 installation=directory.name,
                 strategyVersion=manifest["version"],
                 kind="长期",
-                age="只读 · " + manifest["version"][:8],
+                age=mode + " · " + manifest["version"][:8],
                 state=stage,
                 alive=alive,
                 health=data.get("fault") or "心跳正常",
                 source=script.read_text(),
-                risk=["只读", "未查询", "未查询"],
+                risk=[mode, "未查询", "未查询"],
                 result=result,
                 end="" if alive else data.get("updated", ""),
                 log=data.get("log", ""),
@@ -273,7 +277,12 @@ def snapshot():
     return dict(
         items=items,
         revision=os.environ["REVISION"][:12],
-        version="只读 · 实盘未授权",
+        version="策略授权 · 受限"
+        if any(
+            i["alive"] and i.get("authorization") == "已授权" and "策略交易" in i["age"]
+            for i in items
+        )
+        else "只读 · 实盘未授权",
         gateway=os.environ["GATE"],
     )
 

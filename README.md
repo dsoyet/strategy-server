@@ -2,6 +2,10 @@
 
 个人策略管理 · 已验收的 [UI 基线](https://github.com/dsoyet/strategy-server/tree/ui-v1) 与 [Phase 2 隔离实验](PHASE2.md)。[架构调查](RESEARCH.md) · [界面规范](AGENTS.md) · [模拟声明](web/scenarios.js)
 
+## [Phase 5A 多合约与策略级授权](PHASE5A.md)
+
+正式接口仅在隔离环境验证。两地生产仍为 Phase 4B 只读版本。
+
 ## Phase 4B 自定义只读策略
 
 [安装、更新、移除及验收记录](PHASE4B.md) · [价格监控](examples/price) · [买卖价差](examples/spread)

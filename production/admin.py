@@ -24,25 +24,73 @@ def valid(slot):
 
 
 def validate(info, source, gateway):
-    if not isinstance(info, dict) or set(info) != {
-        "name",
-        "gateway",
-        "symbol",
-        "permissions",
-    }:
+    if not isinstance(info, dict):
+        raise ValueError("manifest fields")
+    required = {"name", "gateway", "permissions"}
+    if (
+        ("symbol" in info) == ("symbols" in info)
+        or not required <= info.keys()
+        or info.keys()
+        - required
+        - {"symbol", "symbols", "stale_seconds", "account", "rules"}
+    ):
         raise ValueError("manifest fields")
     if not isinstance(info["name"], str) or not 1 <= len(info["name"].strip()) <= 40:
         raise ValueError("name")
-    if info["gateway"] != gateway or not re.fullmatch(
-        r"[A-Za-z0-9_-]+\.[A-Z0-9]+", info["symbol"]
+    symbols = info.get("symbols", [info.get("symbol")])
+    if (
+        info["gateway"] != gateway
+        or not isinstance(symbols, list)
+        or not symbols
+        or not all(
+            isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Z0-9]+", s)
+            for s in symbols
+        )
+        or len(symbols) != len(set(symbols))
     ):
         raise ValueError("gateway/symbol")
-    rights = info["permissions"]
-    if not isinstance(rights, list) or sorted(rights) not in (
-        ["market.read"],
-        ["account.read", "market.read"],
+    ttl = info.get("stale_seconds", {})
+    if (
+        not isinstance(ttl, dict)
+        or not ttl.keys() <= set(symbols)
+        or not all(type(n) is int and n > 0 for n in ttl.values())
     ):
-        raise ValueError("read only")
+        raise ValueError("stale_seconds")
+    rights = info["permissions"]
+    allowed = {
+        "market.read",
+        "account.read",
+        "position.read",
+        "order.read",
+        "trade.read",
+        "submit",
+        "cancel",
+    }
+    if (
+        not isinstance(rights, list)
+        or "market.read" not in rights
+        or not set(rights) <= allowed
+        or len(set(rights)) != len(rights)
+    ):
+        raise ValueError("permissions")
+    if (
+        "account" in info
+        or "rules" in info
+        or set(rights) - {"market.read", "account.read"}
+    ):
+        if (
+            not isinstance(info.get("account"), str)
+            or not info["account"]
+            or not isinstance(info.get("rules", {}), dict)
+        ):
+            raise ValueError("account")
+        rules = info.get("rules", {})
+        if (
+            not rules.keys() <= set(symbols)
+            or bool(rules) != ("submit" in rights)
+            or ("cancel" in rights and not rules)
+        ):
+            raise ValueError("rules")
     if not isinstance(source, str) or not source.strip():
         raise ValueError("source")
     return hashlib.sha256(

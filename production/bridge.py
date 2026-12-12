@@ -1,4 +1,4 @@
-"""ScriptTrader entry. Trusted scripts receive only the approved read interface."""
+"""ScriptTrader entry. Trusted scripts receive the observer interface for this run."""
 
 
 def run(engine):

@@ -9,7 +9,7 @@ import threading
 from types import SimpleNamespace
 from datetime import datetime
 from pathlib import Path
-from time import monotonic, time
+from time import time
 
 from trading_server.bootstrap import prepare
 
@@ -34,7 +34,8 @@ if (
     != manifest["version"]
 ):
     raise RuntimeError("version mismatch")
-symbol = manifest["symbol"]
+from production.markets import Markets
+
 stop = threading.Event()
 signal.signal(signal.SIGTERM, lambda *_: stop.set())
 db = sqlite3.connect(
@@ -80,84 +81,42 @@ def denied(*args, **kwargs):
     raise PermissionError("READ_ONLY")
 
 
-def quotes(engine, gateway):
-    last = renew = 0
-    lease = None
-    online = False
+def authorize():
+    from trading_server.strategy_protocol import StrategyClient
+    from production.review import binding
+
+    channel = os.environ.get("STRATEGY_CHANNEL")
+    if not channel and os.environ.get("CREDENTIALS_DIRECTORY"):
+        channel = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "strategy.json"
+    if not channel:
+        raise PermissionError("STRATEGY_DISABLED")
+    client = StrategyClient.from_file(
+        channel, binding(manifest, sys.argv[1], view["run"], view["version"])
+    )
+    review = home / "review.json"
+    review.write_text(json.dumps(client.review))
+    review.chmod(0o600)
+    client.call("register", review=client.review)
+    publish(
+        authorization="等待授权", stage="等待授权", message="请在交易服务端审核本次运行"
+    )
     while not stop.is_set():
         try:
-            if not online:
-                if hasattr(gateway, "connection_setting"):
-                    gateway.reconnect()
-                else:
-                    gateway.connect(
-                        {
-                            "主动请求地址": address + ":4101",
-                            "推送订阅地址": address + ":4102",
-                        }
-                    )
-                online = True
-                event("RPC 快照同步")
-            if gateway.remote_status["state"] != "READY":
-                raise ConnectionError()
-            if monotonic() >= renew:
-                old = lease
-                started = monotonic()
-                lease = gateway.client.acquire_market_data(
-                    gate, symbol, True, timeout=2500
-                )
-                engine.lease = lease["lease_id"]
-                renew = started + lease["idle_seconds"] / 2
-                if old:
-                    gateway.client.release_market_data(old["lease_id"], timeout=1500)
-                    if not view.get("renewed"):
-                        event("行情租约已续期")
-                        publish(renewed=True)
-                else:
-                    event("行情租约已取得")
-            tick = engine.get_tick(symbol)
-            if (
-                tick
-                and tick.gateway_name == gate
-                and tick.datetime
-                and tick.datetime.utcoffset() is not None
-                and tick.last_price > 0
-                and 0 <= time() - tick.datetime.timestamp() < 3
-            ):
-                if tick.datetime.timestamp() > last:
-                    last = tick.datetime.timestamp()
-                    yield tick
-            elif view.get("fault") != "行情过期":
-                publish(
-                    fault="行情过期",
-                    rpc=True,
-                    stage="暂停采样",
-                    message="等待 3 秒内的新报价",
-                    metrics=[],
-                    series=[],
-                )
-            stop.wait(0.25)
-        except Exception as exc:
-            if online or view.get("rpc") or not view.get("fault"):
-                event("连接或租约中断 " + type(exc).__name__)
-            publish(
-                rpc=False,
-                fault="连接或租约中断",
-                stage="等待恢复",
-                message="重新核对网关和订阅",
-                metrics=[],
-                series=[],
-            )
-            online = False
-            renew = 0
-            stop.wait(3)
+            result = client.call("check")
+            publish(authorization="已授权", until=result["expires"])
+            return client
+        except PermissionError as exc:
+            if str(exc) != "NO_GRANT":
+                raise
+        stop.wait(2)
+    return None
 
 
 def run():
     main = MainEngine()
     gateway = add_remote(main, gate)
     engine = main.add_app(ScriptTraderApp)
-    engine.lease = None
+    book = Markets(manifest, gateway, engine, stop, event, publish)
 
     def ui(**changes):
         if changes.keys() - {
@@ -171,7 +130,7 @@ def run():
             "table",
         }:
             raise ValueError("invalid UI fields")
-        publish(**changes, rpc=True, fault=None)
+        publish(**changes, rpc=book.online)
 
     def accounts():
         if "account.read" not in manifest["permissions"]:
@@ -180,9 +139,11 @@ def run():
             a for a in engine.get_all_accounts() or () if a.gateway_name == gate
         )
 
-    stream = quotes(engine, gateway)
+    stream = book.quotes(address)
     engine.observer = SimpleNamespace(
         quotes=lambda: stream,
+        get_tick=book.get_tick,
+        market_state=lambda: book.states.copy(),
         ui=ui,
         event=event,
         get_all_accounts=accounts,
@@ -207,22 +168,43 @@ def run():
         "insert into runs(id,version,start) values(?,?,unixepoch())",
         (view["run"], manifest["version"]),
     )
-    event("只读启动 · " + manifest["version"][:12])
+    mode = "申请授权" if "account" in manifest else "只读启动"
+    event(mode + " · " + manifest["version"][:12])
     try:
-        engine.start_strategy(str(Path(__file__).with_name("bridge.py")))
-        while engine.strategy_thread.is_alive():
+        client = None
+        if "account" in manifest:
+            client = authorize()
+            if client:
+                engine.observer.get_all_accounts = lambda: client.read("accounts")[
+                    "items"
+                ]
+                engine.observer.read = client.read
+                engine.observer.submit = client.submit
+                engine.observer.cancel = client.cancel
+                engine.observer.operation = client.operation
+        if not stop.is_set():
+            engine.start_strategy(str(Path(__file__).with_name("bridge.py")))
+        while engine.strategy_thread and engine.strategy_thread.is_alive():
+            if client:
+                client.call("check")
             publish()
             engine.strategy_thread.join(1)
+    except Exception as exc:
+        failed.append(True)
+        event("运行中止 " + type(exc).__name__)
+        publish(fault="授权或连接不可用", authorization="不可用")
     finally:
+        if client:
+            try:
+                client.call("retire")
+            except Exception:
+                event("授权回收未确认，需在交易服务端核验")
         if engine.strategy_thread and engine.strategy_thread.is_alive():
             stop.set()
         engine.stop_strategy()
-        if engine.lease:
-            try:
-                status = gateway.client.release_market_data(engine.lease, timeout=2000)
-                event("租约释放 " + status["upstream"])
-            except Exception:
-                event("释放未确认，等待超时")
+        book.close()
+        if "account" in manifest:
+            publish(authorization="已停止")
         main.close()
     publish(
         result="异常退出" if failed else "已停止" if stop.is_set() else "正常结束",
