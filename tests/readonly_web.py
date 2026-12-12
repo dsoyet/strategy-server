@@ -1,5 +1,6 @@
 """Browser regression on the production entry point. No live URL or token."""
 
+import json
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright, expect
@@ -37,7 +38,10 @@ with sync_playwright() as pw:
             else:
                 route.abort()
 
+        live = []
+
         def stream(socket):
+            live.append(socket)
             sockets.append(socket.url)
             socket.send('{"items":[],"gateway":"TEST","version":"只读 · 实盘未授权"}')
 
@@ -67,6 +71,27 @@ with sync_playwright() as pw:
             sockets,
             errors,
         )
+        page.evaluate("location.hash='home'")
+        item = dict(
+            id="one",
+            name="追踪",
+            kind="长期",
+            age="只读",
+            state="已停止",
+            end="today",
+            risk=["只读", "未查询", "未查询"],
+            source="",
+            log="",
+            installation="v1",
+        )
+        live[0].send(json.dumps({"items": [item]}))
+        page.get_by_text("追踪", exact=True).click()
+        expect(page.get_by_text("启动策略", exact=True)).to_be_visible()
+        live[0].send(json.dumps({"items": [item | {"hasState": True}]}))
+        for text in ("全新启动", "恢复运行"):
+            expect(page.get_by_text(text, exact=True)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors, errors
         page.close()
         print(width, "production passed")
     browser.close()

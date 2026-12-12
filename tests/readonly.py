@@ -135,6 +135,19 @@ with TemporaryDirectory() as directory, chdir(directory):
                 == 409
             )
             assert client.get(base + "api/source/" + slot).status_code == 409
+            rows[0].update(alive=False, state="已停止")
+            url = base + f"api/{slot}/resume?installation="
+            assert client.post(url + "version1", headers=headers).status_code == 409
+            rows[0]["hasState"] = True
+            assert client.post(url + "old", headers=headers).status_code == 409
+
+            async def resumed(delay):
+                job = server.queue / f"resume.{slot}.version1"
+                job.unlink()
+                rows[0]["alive"] = True
+
+            server.asyncio.sleep = resumed
+            assert client.post(url + "version1", headers=headers).status_code == 200
         assert "scenarios.js" not in client.get(base).text
         assert client.get(base + "app.js").status_code == 200
         assert client.get(base + "style.css").status_code == 200

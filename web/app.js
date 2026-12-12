@@ -80,7 +80,7 @@ function system(){
 function detail(s){
   const archived = s.state==='已归档', stopped = s.state==='已停止'
   const actions = archived?button('恢复归档','restore'):stopped?
-    (window.production?button('编辑源码','edit'):'')+(window.managed&&!s.end?'':button('归档','archive'))+(!window.managed&&(s.fault||s.settled)?'':button(s.paper?'审核并启动':'启动策略','start','primary')):
+    (window.production?button('编辑源码','edit'):'')+(window.managed&&!s.end?'':button('归档','archive'))+(!window.managed&&(s.fault||s.settled)?'':window.production&&s.hasState?button('全新启动','start')+button('恢复运行','resume','primary'):button(s.paper?'审核并启动':'启动策略','start','primary')):
     (s.grant==='ACTIVE'?button('撤销授权','revoke'):'')+button('停止策略','stop')
   const steps = s.steps?.map((x,i)=>`<li class="${i<s.completed?'done':i===s.completed&&!stopped&&!archived?'now':''}">${esc(x)}</li>`).join('')
   const events = s.events?.map(([t,x])=>`<div class="event"><small>${esc(t)}</small>${esc(x)}</div>`).join('')
@@ -187,6 +187,7 @@ async function editor(item){
     '<textarea spellcheck="false" aria-label="Python 策略源码" placeholder="粘贴完整 Python 策略，包含 STRATEGY 和 def run(engine)"></textarea>'+
     '<p class="loss" role="alert"></p><div class="actions"><button>取消</button><button class="primary">保存</button></div>'
   document.body.append(box)
+  if(item?.hasState)box.querySelector('p').prepend('保存新版本后需全新启动。')
   const code=box.querySelector('textarea'), msg=box.querySelector('[role=alert]')
   const [cancel,save]=box.querySelectorAll('button')
   box.onclose=()=>box.remove()
@@ -229,7 +230,8 @@ async function execute(s,action,value){
   if(s.paper&&action==='start')return paperAction('review')
   if(s.paper&&action==='revoke')return paperAction('revoke',s.id)
   try{
-    const res=await fetch('api/'+s.id+'/'+action+(value?'?value='+value:''),{method:'POST',headers:{'X-Strategy':'local'}})
+    const query=action==='resume'?'?installation='+encodeURIComponent(s.installation):value?'?value='+value:''
+    const res=await fetch('api/'+s.id+'/'+action+query,{method:'POST',headers:{'X-Strategy':'local'}})
     const data=await res.json()
     if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'操作未完成')
     if(action==='start'&&current()?.id===s.id) location.hash=data.id

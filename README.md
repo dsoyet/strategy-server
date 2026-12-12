@@ -95,3 +95,5 @@ uv run --no-project --python 3.13 --with playwright python tests/preview.py
 ```
 
 Phase 1 与 Phase 2 已验收。8765 仅用于原型回归。8766 是 Phase 3A 独立运行入口，使用相同的界面组件。
+
+使用 [自定义状态与追踪止损示例](STRATEGY_API.md#checkpoint) 保存实例快照。显式选择恢复运行，默认启动不继承旧值。运行 `python tests/checkpoint.py` 验证 SQLite 和恢复保护，Linux 同时验证隔离子进程。

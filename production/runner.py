@@ -35,12 +35,14 @@ if (
 ):
     raise RuntimeError("version mismatch")
 from production.markets import Markets, StopEvent
+from production.state import Checkpoint
 
 stop = StopEvent()
 signal.signal(signal.SIGTERM, lambda *_: stop.set())
 db = sqlite3.connect(
     home / "history.sqlite", isolation_level=None, check_same_thread=False
 )
+(home / "history.sqlite").chmod(0o600)
 db.execute("create table if not exists events(at INTEGER,event TEXT)")
 view = {
     "start": datetime.now().strftime("%m-%d %H:%M:%S"),
@@ -52,6 +54,19 @@ view = {
     "rpc": False,
 }
 lock = threading.RLock()
+resume = os.environ.get("STRATEGY_RESUME")
+checkpoint = Checkpoint(
+    db, lock, sys.argv[1], slot.name, manifest["version"], view["run"], resume
+)
+view["hasState"] = checkpoint.saved_run is not None
+
+
+def change_state(operation, *args):
+    with lock:
+        operation(*args)
+        available = checkpoint.saved_run is not None
+        if view["hasState"] != available:
+            publish(hasState=available)
 
 
 def publish(**changes):
@@ -141,6 +156,9 @@ def run():
 
     stream = book.quotes()
     engine.observer = SimpleNamespace(
+        save_state=lambda state: change_state(checkpoint.save_state, state),
+        load_state=checkpoint.load_state,
+        clear_state=lambda: change_state(checkpoint.clear_state),
         quotes=lambda: stream,
         wait_quote=book.wait_quote,
         get_tick=book.get_tick,
@@ -173,7 +191,12 @@ def run():
         (view["run"], manifest["version"]),
     )
     mode = "申请授权" if "account" in manifest else "只读启动"
-    event(mode + " · " + manifest["version"][:12])
+    event(
+        mode
+        + " · "
+        + manifest["version"][:12]
+        + (" · 恢复运行" if resume else " · 全新启动")
+    )
     try:
         client = None
         if "account" in manifest:
@@ -182,9 +205,14 @@ def run():
                 engine.observer.get_all_accounts = lambda: client.read("accounts")[
                     "items"
                 ]
-                engine.observer.read = client.read
-                engine.observer.submit = client.submit
-                engine.observer.cancel = client.cancel
+                if resume and "submit" in manifest["permissions"]:
+                    from production.state import reconcile
+
+                    reconcile(engine.observer, client, checkpoint.saved_run, event)
+                else:
+                    engine.observer.read = client.read
+                    engine.observer.submit = client.submit
+                    engine.observer.cancel = client.cancel
                 engine.observer.operation = client.operation
         if not stop.is_set():
             engine.start_strategy(str(Path(__file__).with_name("bridge.py")))
@@ -196,7 +224,10 @@ def run():
     except Exception as exc:
         failed.append(True)
         event("运行中止 " + type(exc).__name__)
-        publish(fault="授权或连接不可用", authorization="不可用")
+        publish(
+            fault="恢复核对未通过" if resume and client else "授权或连接不可用",
+            authorization="不可用",
+        )
     finally:
         if client:
             try:

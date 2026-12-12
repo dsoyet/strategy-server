@@ -87,9 +87,26 @@ def isolate():
 
 
 def call(method, arg=None):
-    wire.write(json.dumps([method, arg], allow_nan=False) + "\n")
+    if method == "save_state":
+        try:
+            message = json.dumps(
+                [method, arg],
+                allow_nan=False,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            if len(message.encode("utf-8")) >= 65536 or json.loads(message)[1] != arg:
+                raise ValueError()
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            raise ValueError("expected JSON dictionary up to 32 KiB") from None
+        wire.write(message + "\n")
+    else:
+        wire.write(json.dumps([method, arg], allow_nan=False) + "\n")
     wire.flush()
     response = json.loads(sys.stdin.readline())
+    if "state_error" in response:
+        error = ValueError if response["invalid"] else RuntimeError
+        raise error(response["state_error"])
     if "error" in response:
         raise PermissionError(response["error"])
     return response["value"]
@@ -102,6 +119,15 @@ def tick(row):
 
 
 class Observer:
+    def save_state(self, state):
+        return call("save_state", state)
+
+    def load_state(self):
+        return call("load_state")
+
+    def clear_state(self):
+        return call("clear_state")
+
     def quotes(self):
         while row := call("next"):
             yield tick(row)

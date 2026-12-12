@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path("/etc/strategy")
 QUEUE = Path("/run/strategy-control/inbox")
+START = Path("/run/strategy-start")
 LIMIT = 128 * 1024
 SYSTEMCTL = "/run/current-system/sw/bin/systemctl"
 
@@ -245,11 +246,23 @@ def drain():
                 except Exception as exc:
                     print("save rejected", type(exc).__name__)
                 continue
-            if op not in ("start", "stop") or not valid(slot):
+            if op not in ("start", "resume", "stop") or not valid(slot):
                 continue
             entry = ROOT / slot
             if entry.is_symlink() and entry.readlink().name == revision:
-                subprocess.run([SYSTEMCTL, op, unit(slot)], check=False)
+                if op == "stop":
+                    subprocess.run([SYSTEMCTL, "stop", unit(slot)], check=False)
+                    continue
+                launch = START / slot
+                launch.unlink(missing_ok=True)
+                try:
+                    if op == "resume":
+                        if not re.fullmatch(r"[0-9a-f]{12}_[a-z0-9_]+", revision):
+                            continue
+                        launch.write_text("STRATEGY_RESUME=" + revision + "\n")
+                    subprocess.run([SYSTEMCTL, "start", unit(slot)], check=False)
+                finally:
+                    launch.unlink(missing_ok=True)
         finally:
             file.unlink(missing_ok=True)
 

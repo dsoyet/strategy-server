@@ -1,6 +1,7 @@
 """Execute every contract example against finite synthetic paths. Never call a gateway."""
 
 import ast
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
+from production.state import encode_state
 from production.admin import parse, validate
 from production.isolated import validate_ui, run as isolated
 
@@ -29,6 +31,17 @@ class Fixture:
         self.unknown = unknown
         self.stopping = threading.Event()
         self.stream = self.feed()
+
+    saved = None
+
+    def save_state(self, state):
+        self.saved = encode_state(state)
+
+    def load_state(self):
+        return json.loads(self.saved) if self.saved else None
+
+    def clear_state(self):
+        self.saved = None
 
     def quotes(self):
         return self.stream
@@ -111,6 +124,7 @@ paths = [
     [9, ("B.LOCAL", 10), 10, 10],
     list(range(1, 66)),
     [8, 9],
+    [10, 12, 11],
 ]
 sources = re.findall(
     r"```python\n(.*?)```", (root / "STRATEGY_API.md").read_text(encoding="utf8"), re.S
@@ -157,6 +171,17 @@ for i, (source, prices) in enumerate(zip(sources, paths, strict=True), 1):
         else:
             scope["run"](fixture)
         assert fixture.ui_rows[-1]["series"] and fixture.events
+        if i == 8:
+            assert fixture.load_state() == dict(schema=1, peak=12, phase="已触发")
+            assert len(fixture.events) == 1
+            restored = Fixture([9, 8])
+            restored.saved = fixture.saved
+            if sys.platform == "linux":
+                isolated(restored, source)
+            else:
+                scope["run"](restored)
+            assert not restored.events and restored.ui_rows[-1]["stage"] == "已触发"
+            assert restored.saved == fixture.saved
         if i == 7:
             assert fixture.ui_rows[-1]["stage"] == "到期" and len(fixture.ui_rows) >= 2
             assert fixture.ui_rows[-1]["series"][0][1] == [8, 9]

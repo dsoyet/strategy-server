@@ -48,6 +48,7 @@ in {
     "d ${queue}/stage 0700 strategy-web strategy-web -"
     "d ${queue}/inbox 0700 strategy-web strategy-web -"
     "d /etc/strategy 0755 root root -"
+    "d /run/strategy-start 0700 root root -"
     "d /var/lib/private/strategy-runs 0755 root root -"
   ];
   systemd.paths.strategy-control = {
@@ -84,6 +85,7 @@ in {
         DynamicUser = true;
         User = "ss-%i";
         Group = "strategy-view";
+        EnvironmentFile = "-/run/strategy-start/%i";
         StateDirectory = "strategy-runs/%i";
         StateDirectoryMode = "0711";
         WorkingDirectory = "/var/lib/strategy-runs/%i";

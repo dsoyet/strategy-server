@@ -394,7 +394,7 @@ async def save(request: Request):
 @app.post(base + "api/{slot}/{action}")
 async def action(request: Request, slot: str, action: str):
     if (
-        action not in ("start", "stop", "archive", "restore")
+        action not in ("start", "resume", "stop", "archive", "restore")
         or request.headers.get("origin") != origin
         or request.headers.get("x-strategy") != "local"
         or not session(request)
@@ -413,7 +413,13 @@ async def action(request: Request, slot: str, action: str):
             (item["installation"],),
         )
     else:
-        if item["state"] == "已归档" or item["alive"] == (action == "start"):
+        starting = action in ("start", "resume")
+        if action == "resume" and (
+            not item.get("hasState")
+            or request.query_params.get("installation") != item["installation"]
+        ):
+            raise HTTPException(409, detail="没有与当前版本匹配的状态")
+        if item["state"] == "已归档" or item["alive"] == starting:
             raise HTTPException(409)
         request_path = queue / f"{action}.{slot}.{item['installation']}"
         request_path.touch(exist_ok=True)
@@ -421,14 +427,17 @@ async def action(request: Request, slot: str, action: str):
             await asyncio.sleep(0.2)
             if not request_path.exists():
                 break
-        if next(
-            (
-                i["alive"]
-                for i in snapshot()["items"]
-                if i["id"] == slot and i["installation"] == item["installation"]
-            ),
-            None,
-        ) != (action == "start"):
+        if (
+            next(
+                (
+                    i["alive"]
+                    for i in snapshot()["items"]
+                    if i["id"] == slot and i["installation"] == item["installation"]
+                ),
+                None,
+            )
+            != starting
+        ):
             raise HTTPException(503, detail="进程状态未确认")
     return dict(snapshot(), id=slot)
 

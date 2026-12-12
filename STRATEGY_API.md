@@ -4,9 +4,9 @@
 
 | 环境 | 可用能力 |
 | --- | --- |
-| 已上线 Web | 静态声明、单网关多合约、行情、可选网关账户快照、声明式 UI、事件、停止 |
+| 已上线 Web | 静态声明、单网关多合约、行情、可选网关账户快照、声明式 UI、自定义状态、事件、停止 |
 | 仅隔离实验 | 独立 Strategy v1 授权、限定账户和品种的查询、提交、撤销、对账。Web 不接受这些权限 |
-| 尚未支持 | Web 实盘审批、自动交易上线、跨网关单实例、原子多腿单、修改委托、历史回放、任意依赖、脚本私有文件和跨次运行的自定义变量恢复 |
+| 尚未支持 | Web 实盘审批、自动交易上线、跨网关单实例、原子多腿单、修改委托、历史回放、任意依赖、脚本私有文件和任意数据库访问 |
 
 ## 给生成代码的 AI
 
@@ -28,7 +28,7 @@
 
 入口为同步 def run(engine)，不需要 main 或主动连接。顶层仅放声明、导入、常量和函数。用 PARAMS 字典或常量定义参数，在 run 开头做业务范围检查。它们属于源码，不属于 STRATEGY，无自动参数面板。保存后默认停止，手动启动才生效。运行时版本不可变。停止后保存产生新的安装记录，源码和声明决定版本摘要。旧 CLI 安装方式保留。
 
-Web 子进程运行 CPython 3.13 隔离模式。支持本文件使用的标准库子集，包括 collections.deque、math、statistics、datetime、decimal、time。不直接导入 vnpy、numpy、pandas 或第三方包。不访问网络、外部文件、环境凭据、子进程或线程。不要使用 print 记录事件。脚本变量随运行结束消失。受信进程负责行情、状态和日志。结束时释放租约，正常 return 是自然退出，未捕获异常结束本次运行，停止不自动撤单或平仓。不得假设强制停止一定能执行 finally。
+Web 子进程运行 CPython 3.13 隔离模式。支持本文件使用的标准库子集，包括 collections.deque、math、statistics、datetime、decimal、time。不直接导入 vnpy、numpy、pandas 或第三方包。不访问网络、外部文件、环境凭据、子进程或线程。不要使用 print 记录事件。未显式保存的变量随运行结束消失。受信进程负责行情、状态和日志。结束时释放租约，正常 return 是自然退出，未捕获异常结束本次运行，停止不自动撤单或平仓。不得假设强制停止一定能执行 finally。
 
 ## 已上线接口
 
@@ -48,6 +48,24 @@ Web 子进程运行 CPython 3.13 隔离模式。支持本文件使用的标准�
 Web tick 为属性对象，含 vt_symbol、带时区 datetime、last_price、volume、open_interest、bid_price_1、ask_price_1、bid_volume_1、ask_volume_1。价格数量单位由上游合约决定。volume 不保证为单笔量。盘口用前检查正数及买一不高于卖一。有效性要求网关和合约匹配、最新价大于零、行情年龄大于等于零且小于该腿阈值。按时间戳去重和采样，不能假设收到每笔成交。组合必须同时检查每腿有效性和时间差。长时间无行情时，用 wait_quote 做定时检查。
 
 quotes() 与 wait_quote() 共用一个消费位置、每合约一份租约和缓存。切换接口不会再次消费同一报价。首次调用 wait_quote 或首次迭代 quotes 会启动后台连接，建立连接、续租或重连的耗时不会延长等待期限。通过本地推送事件唤醒，超时不发起额外行情 RPC。每个合约最多保留一条待消费的最新有效报价。get_tick 读取缓存不消费事件。超时按单调时钟计算，行情时效仍按行情时间戳判断。
+
+<a id="checkpoint"></a>
+
+## 自定义状态
+
+Web 只读及受信脚本均可用，只作用于当前实例，不增加交易权限。受信运行器在实例持久目录的 SQLite 中保存一份快照，记录实例、安装标识、源码版本、运行 ID 和保存时间。脚本不指定路径或目标实例。
+
+| 调用 | 结果和错误 |
+| --- | --- |
+| `engine.save_state(state)` | 原子替换整份字典，SQLite 同步提交完成后返回 None。键均为字符串，值可递归使用字典、列表、字符串、有限数字、布尔值及 None。紧凑 JSON 按 UTF-8 计至多 32768 字节，非法值、元组、循环引用或超限抛 ValueError |
+| `engine.load_state()` | 返回独立字典副本，无可见状态时返回 None。空字典是有效状态。读取或解码失败抛 RuntimeError |
+| `engine.clear_state()` | 显式删除当前安装的快照，包括全新启动时隐藏的旧快照。已清除时可重复调用，成功返回 None |
+
+写入或清除遇到数据库错误抛 RuntimeError，失败的事务保留上次提交。若提交后回执丢失，以下次实际读取为准。只在关键变化时保存，样本设上限。禁止保存凭据、授权或敏感账户信息。快照和事件、委托之间没有联合事务。
+
+- 默认启动或「全新启动」从 None 开始，首次成功保存前仍保留原快照。显式「恢复运行」仅加载同一实例、同一次安装、同一源码版本的快照。更新、重新安装即使同名也需全新启动。应用升级或主机重启保留持久目录时可手动恢复。异常退出不自动重启。
+- 建议保存 schema 并校验结构。状态不明时停止并核查，勿把读取失败当作首次运行。追踪价仅覆盖实际观测到的行情，停机期间可能遗漏高点。
+- 仅隔离交易实验可恢复交易脚本。每次重新授权，旧授权需失效。运行器先向交易服务核对持仓、活动委托、成交及历史未决意图。缺少读权限、服务不支持、无法核验、有活动委托或未决意图均阻止恢复。脚本须再次 read("positions")、read("orders")、read("trades")，按实际数量、归属和成交核实阶段，存在差异即停止。历史请求 ID 只作核对线索，禁止重放或据此认定成交。
 
 ## 声明式 UI
 
@@ -373,6 +391,42 @@ def run(engine):
 - 定时逻辑放在每次返回后，不能仅写在 tick 为 None 的分支。按最早任务截止时间计算等待上限。每次只执行一次已到期任务，跳过错过的刷新周期。耗时调用本身不会被 wait_quote 抢占。停止时先退出，避免触发新的业务动作。
 - 运行时长、订单等待、组合腿等待使用 monotonic。指定时刻和临近收盘限制需使用用户核实的交易日历及带时区时刻，定期重新比较当前时间，每次建仓前再次检查。不能通过无行情推断休市。
 - 仅限独立授权的实验环境，可在到期分支调用 read 查询持仓和委托，按各腿的原请求 ID 调用 operation。超时不自动补单、撤单或反向交易。部分成交或未知结果先冻结关联动作并核对敞口。Web 无上述交易权限。
+
+## 完整示例 8 · 追踪止损状态持久化（Web 只读）
+
+将 LAB 与 A.LOCAL 换成区域能力中查询到的网关和合约。示例按观察高点回撤 5% 提示一次，触发后锁定阶段，绝不下单。恢复后沿用高点及触发记录，全新启动重新观察。
+
+```python
+import math
+
+STRATEGY = {"name": "追踪止损观察", "gateway": "LAB", "symbol": "A.LOCAL",
+            "permissions": ["market.read"]}
+
+def run(engine):
+    state = engine.load_state()
+    if state is None:
+        state = {"schema": 1, "peak": 0, "phase": "追踪"}
+    elif (state.get("schema") != 1 or state.get("phase") not in ("追踪", "已触发")
+          or type(state.get("peak")) not in (float, int) or state["peak"] <= 0):
+        raise RuntimeError("请核查快照")
+    prices = []
+    for tick in engine.quotes():
+        price = tick.last_price
+        if not math.isfinite(price) or price <= 0:
+            continue
+        prices = (prices + [price])[-60:]
+        if state["phase"] == "追踪":
+            if price > state["peak"]:
+                state["peak"] = price
+                engine.save_state(state)
+            elif price <= state["peak"] * 0.95:
+                state["phase"] = "已触发"
+                engine.save_state(state)
+                engine.event("触及追踪止损线，仅提示")
+        engine.ui(stage=state["phase"], message="只读观察，不执行委托",
+                  metrics=[["高点", state["peak"]], ["止损线", round(state["peak"] * 0.95, 4)]],
+                  series=[["最新价", prices]])
+```
 
 ## 维护约定
 

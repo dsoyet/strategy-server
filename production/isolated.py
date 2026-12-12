@@ -73,6 +73,12 @@ def quote(tick):
 
 
 def dispatch(api, method, arg):
+    if method == "save_state":
+        return api.save_state(arg)
+    if method == "load_state" and arg is None:
+        return api.load_state()
+    if method == "clear_state" and arg is None:
+        return api.clear_state()
     if method == "stop":
         return api.stopping.is_set()
     if method == "wait":
@@ -142,6 +148,13 @@ def run(api, source):
                     if method in ("ui", "event"):
                         time.sleep(0.05)
                     response = {"value": dispatch(api, method, arg)}
+                except (RuntimeError, ValueError) as exc:
+                    if method not in ("save_state", "load_state", "clear_state"):
+                        raise
+                    response = {
+                        "state_error": str(exc),
+                        "invalid": isinstance(exc, ValueError),
+                    }
                 except PermissionError as exc:
                     response = {"error": str(exc)}
                 child.stdin.write(
