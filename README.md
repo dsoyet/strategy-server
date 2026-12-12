@@ -1,6 +1,6 @@
 # Strategy Server
 
-个人策略管理 · Phase 1 静态交互原型。[架构调查](RESEARCH.md) · [界面规范](AGENTS.md) · [模拟声明](web/scenarios.js)
+个人策略管理 · 已验收的 [UI 基线](https://github.com/dsoyet/strategy-server/tree/ui-v1) 与 [Phase 2 隔离实验](PHASE2.md)。[架构调查](RESEARCH.md) · [界面规范](AGENTS.md) · [模拟声明](web/scenarios.js)
 
 ## 本地预览
 
@@ -44,4 +44,4 @@ web/scenarios.js 是模拟传输层，web/app.js 按字段渲染。新增场景�
 uv run --no-project --python 3.13 --with playwright python tests/preview.py
 ```
 
-原型体验待用户确认。后续 Python 声明接口、官方 Gateway 运行验证、进程和部署管理均未实现。
+Phase 1 已验收。Phase 2 使用 lab 目录验证 Python 快照、官方组件和策略进程。Web 预览仍只读模拟场景，实验通过测试注入数据，未接入生产后端。

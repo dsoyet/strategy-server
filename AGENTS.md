@@ -1,6 +1,10 @@
 # Strategy Server
 
-个人使用。先读共享知识库 INDEX.md，再按需查 standards/agent-efficiency.md、trading-development.md 和 git.md。按阶段验收、提交、推送。当前只做调查和模拟 Web，原型未经用户确认不得进入运行验证或后端。禁止连接真实账户、操作委托或部署。公开仓库，禁止提交凭据、实际策略、生产配置、数据库、日志和交易状态。
+个人使用。先读共享知识库 INDEX.md，再按需查 standards/agent-efficiency.md、trading-development.md 和 git.md。按阶段验收、提交、推送。Phase 1 已验收。Phase 2 仅在隔离模拟环境验证运行能力，不提前开发生产后端。禁止连接真实账户、操作委托或部署。公开仓库，禁止提交凭据、实际策略、生产配置、数据库、日志和交易状态。
+
+## 正式 UI 基线
+
+用户于 2026-12-12 确认 ui-v1（410cb53）。不得擅改整体布局、视觉风格、信息层级或交互流程。禁止添加不必要的确认弹窗。接入真实数据时复用现有组件。涉及界面变更时对照 tests/baseline.py 与 tests/preview.py，差异须先解释，禁止自动重录基线。标记仅作比对，禁止移动。
 
 ## 界面约束
 

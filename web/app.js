@@ -80,7 +80,7 @@ function detail(s){
     `<div class="meta">${badge(s.state)}　${s.kind} · ${archived?esc(s.start)+' — '+esc(s.end):esc(s.age)}</div>
     <section class="panel" data-state="${s.state}">${(archived||stopped)&&!s.settled&&s.metrics?.length?"<p>停止时快照 · 非结算结果</p>":""}<div class="numbers">${metrics(s.metrics)}</div>
     <div class="message">${status(s)}</div>${s.state!=='运行中'?risk(s):''}
-    ${s.fault?'<p class="loss">行情仍中断，请核对远月报价与活动委托。恢复前不启动。</p>':''}</section>
+    ${s.fault?'<p class="loss">'+esc(s.faultHint||s.fault)+'</p>':''}</section>
     <div class="columns">${chart(s)}${panel('执行进度',steps?'<ol>'+steps+'</ol>':'')}</div>`+
     (s.table?panel('组合明细',table(...s.table)):'')+panel('最近动态',events)+
     fold('策略参数',param)+fold('委托与成交', (s.orders?table(['委托','方向','数量','价格','状态'],s.orders):'暂无委托')+
