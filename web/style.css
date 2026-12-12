@@ -1,0 +1,116 @@
+*{box-sizing:border-box}
+:root{font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;color:#162338;background:#f5f7fa;font-variant-numeric:tabular-nums;--blue:#235dd9;--muted:#637288;--line:#e0e6ee}
+body,h1,h2,h3{margin:0}
+a{color:inherit;text-decoration:none}
+.wrap{width:min(1096px,92%);margin:auto}
+header{background:white;border-bottom:1px solid var(--line)}
+header .wrap,.logo,nav,.bar,.filters,.actions,.numbers,h2,.badge,.item,.axis,.archive{display:flex;align-items:center}
+header .wrap{height:68px;gap:68px}
+.logo{font-size:20px;font-weight:700;letter-spacing:-.65px;gap:9px;color:#101e36}
+nav{height:100%;align-items:stretch;gap:38px;color:#536177;font-size:15px}
+nav a{display:grid;place-items:center;border-bottom:3px solid transparent;padding-top:3px}
+nav .active{color:var(--blue);font-weight:600;border-color:currentColor}
+.demo{margin-left:auto;font-size:12px;color:#55667f;background:#f2f5fa;border:1px solid var(--line);border-radius:5px;padding:3px 9px}
+main{padding:32px 0 70px}
+.bar,.item,.axis{justify-content:space-between}
+h1{font-size:26px;letter-spacing:-.5px}
+h2{margin:24px 0 12px;gap:9px;font-size:16px}
+h2 small{background:#e8edf4;border-radius:6px;padding:0 7px;font-size:13px}
+h3{font-size:17px;line-height:1.45;margin-bottom:5px}
+small,.meta,p,.back{color:var(--muted);font-size:13px}
+button,input{font:inherit;color:inherit;background:white;border:1px solid #d8dfea;border-radius:7px;padding:8px 15px}
+button,summary{cursor:pointer;white-space:nowrap}
+button:hover,.back:hover,nav a:hover,.item:hover,summary:hover{color:var(--blue)}
+.primary,.primary:hover{background:var(--blue);color:white}
+.actions{gap:8px}
+.filters{border-radius:9px;background:#e9eef5;padding:3px}
+.filters button{background:none;border:none;padding:5px 17px;font-size:13px;color:#536177}
+.filters .selected{background:white;color:var(--blue);font-weight:600;box-shadow:0 1px 4px #132b501c}
+.badge{gap:9px;display:inline-flex;font-weight:600;color:#26354b}
+.badge:before{content:"";width:8px;height:8px;border-radius:50%;background:#8492a6}
+[data-state=运行中]:before{background:#08a879}
+[data-state=异常]:before{background:#e67b20}
+.card,.panel,details{display:block;background:white;border:1px solid var(--line);border-radius:12px;padding:20px 24px;margin-bottom:12px;box-shadow:0 2px 4px #172f5403}
+.card:hover{border-color:#9db8ec;box-shadow:0 3px 12px #214f9010}
+.row{display:grid;grid-template-columns:26% 18% 20% 16% 1fr 18px;align-items:center;position:relative}
+.arrow{position:absolute;right:0;top:50%;transform:translateY(-50%);color:#8998ad;font:24px Arial}
+.spark{width:92%;max-width:152px;justify-self:center}
+.metric>small:first-child{display:block;margin-bottom:2px}
+strong{font:600 21px/1.35 "Segoe UI",sans-serif;letter-spacing:-.5px}
+.metric small:last-child{font-size:12px}
+.gain,.done:before{color:#008463}
+.loss,[data-state=异常] .message,[data-state=异常] .message b{color:#b45114}
+.metric .loss{color:#cc4348}
+.numbers:empty+.message{margin:0;padding:0;border:0}
+.message{margin-top:15px;padding-top:12px;border-top:1px solid #edf0f5;color:#49596f}
+.message b{color:var(--blue);font-weight:500;margin-right:13px;padding-right:14px;border-right:1px solid #d8e0ec}
+.risk{margin-top:10px;line-height:2}
+.risk b{font-weight:500;color:var(--muted)}
+.back{display:inline-block;margin-bottom:15px}
+.meta{margin:7px 0 20px}
+.numbers{gap:13%}
+.numbers strong{font-size:26px}
+.columns{display:grid;grid-template-columns:1.7fr 1fr;gap:14px}
+.columns .panel:only-child{grid-column:1/-1}
+.panel h3{margin-bottom:17px}
+.legend{margin-right:16px;font-size:13px}
+.graph{display:flex;gap:12px;margin-top:14px}
+.graph div{display:flex;flex-direction:column;justify-content:space-between}
+.plot{min-width:0;width:100%}
+.axis{margin:6px 0 0 40px}
+ol{padding:0;list-style:none}
+li{position:relative;padding:0 0 30px 34px;color:var(--muted)}
+li:before{position:absolute;left:0;content:"";border:1px solid currentColor;width:19px;height:19px;border-radius:100%;text-align:center;font-size:13px}
+li:not(:last-child):after{content:"";position:absolute;left:10px;top:23px;bottom:3px;border-left:1px solid var(--line)}
+.done{color:#45566d}
+.done:before{content:"✓"}
+.now{color:var(--blue);font-weight:600}
+.now:before{content:"●"}
+.event{display:flex;gap:24px;margin-top:12px}
+.event small{flex-shrink:0}
+details{padding:0 24px}
+summary{padding:16px 0;font-weight:600}
+.scroll{overflow:auto;margin-bottom:10px}
+table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}
+th,td,.item{padding:11px 12px;border-bottom:1px solid var(--line)}
+th{background:#f5f7fb;color:var(--muted);font-weight:500}
+input{width:106px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.archive{display:flex;position:relative;gap:8%;padding-right:40px;margin-top:20px}
+.archive .arrow{right:18px}
+.archive .metric{margin-left:auto}
+@media(max-width:900px){
+header .wrap{gap:32px}
+.row{grid-template-columns:26% 21% 23% 16% 1fr 14px}
+strong{font-size:18px}
+.columns{display:block}
+}
+@media(max-width:720px){
+.wrap{width:calc(100% - 32px)}
+header .wrap{height:auto;flex-wrap:wrap;gap:0;padding-top:14px}
+.logo{font-size:18px}
+nav{order:3;width:100%;height:48px;justify-content:space-around;gap:0;margin-top:5px}
+main{padding:20px 0 42px}
+h1{font-size:21px}
+h2{margin:18px 0 10px;font-size:15px}
+h3{font-size:16px}
+.bar{flex-wrap:wrap;gap:10px}
+.filters button{padding:6px 10px}
+button{padding:7px 10px}
+.card,.panel{padding:16px}
+.row,.numbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px 6px}
+.name{grid-column:1/-1}
+.spark{position:absolute;right:22px;top:4px;width:25%}
+.arrow{top:20px}
+.metric small,.metric small:last-child{font-size:11px}
+.metric small:last-child{display:block}
+strong,.numbers strong{font-size:clamp(15px,4.4vw,20px)}
+.message,.event,.risk{font-size:13px}
+.message{margin-top:12px;line-height:1.8}
+.event{display:block}
+.event small{display:block}
+.archive{flex-wrap:wrap;gap:14px;padding-right:28px}
+details{padding:0 16px}
+th,td{padding:9px 6px;font-size:12px}
+}
+@media(max-width:380px){.filters button{padding:6px 8px}.spark{width:21%}.card{padding:12px}}
