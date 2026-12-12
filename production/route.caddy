@@ -1,0 +1,8 @@
+log_skip /strategy/*
+redir /strategy /strategy/ 308
+handle /strategy/* {
+    header Cache-Control "no-store"
+    header Referrer-Policy "no-referrer"
+    header X-Frame-Options "DENY"
+    reverse_proxy 127.0.0.1:18876
+}

@@ -1,0 +1,290 @@
+"""Single-user production Manager. No broker connection or strategy upload."""
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+
+import httpx
+import jwt
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+site = os.environ["SITE"]
+origin = "https://" + site
+issuer = os.environ["ISSUER"]
+client = "strategy-" + site.split(".")[0]
+base = "/strategy/"
+callback_url = origin + base + "callback"
+web = Path(__file__).resolve().parent.parent / "web"
+config = Path("/etc/strategy")
+state = Path("/var/lib")
+queue = Path("/run/strategy-control")
+db = sqlite3.connect("manager.sqlite", isolation_level=None)
+db.executescript("""
+CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,expires INTEGER,kind TEXT,data TEXT);
+CREATE TABLE IF NOT EXISTS archive(slot TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS checks(event TEXT PRIMARY KEY,at INTEGER);
+""")
+
+
+def check(event):
+    db.execute("INSERT OR REPLACE INTO checks VALUES(?,unixepoch())", (event,))
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def cookie(response, kind, seconds, data=""):
+    key = secrets.token_urlsafe(32)
+    db.execute("DELETE FROM sessions WHERE expires<=unixepoch()")
+    db.execute(
+        "INSERT INTO sessions VALUES(?,unixepoch()+?,?,?)",
+        (digest(key), seconds, kind, data),
+    )
+    response.set_cookie(
+        kind,
+        key,
+        max_age=seconds,
+        path=base,
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
+def session(req, kind="strategy_session"):
+    key = digest(req.cookies.get(kind, ""))
+    query = "SELECT data FROM sessions WHERE id=? AND kind=? AND expires>unixepoch()"
+    if kind == "strategy_login":
+        query = query.replace("SELECT data FROM", "DELETE FROM") + " RETURNING data"
+    return db.execute(query, (key, kind)).fetchone()
+
+
+@app.get(base)
+async def home(request: Request):
+    if not session(request):
+        state, nonce, verifier = [secrets.token_urlsafe(40) for _ in range(3)]
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .decode()
+            .rstrip("=")
+        )
+        url = httpx.URL(
+            issuer + "/api/oidc/authorization",
+            params=dict(
+                client_id=client,
+                scope="openid profile",
+                redirect_uri=callback_url,
+                response_type="code",
+                state=state,
+                nonce=nonce,
+                code_challenge=challenge,
+                code_challenge_method="S256",
+            ),
+        )
+        return cookie(
+            RedirectResponse(str(url), 303),
+            "strategy_login",
+            600,
+            json.dumps([state, nonce, verifier]),
+        )
+    check("home")
+    return HTMLResponse(
+        (web / "index.html")
+        .read_text()
+        .replace(
+            '<script src="scenarios.js"></script>',
+            "<script>window.managed=window.production=true</script>",
+        )
+        .replace("模拟数据", "只读 · 实盘未授权")
+    )
+
+
+@app.get(callback_url[len(origin) :])
+async def callback(request: Request, code: str = "", state: str = ""):
+    row = session(request, "strategy_login")
+    if not row or not code:
+        raise HTTPException(403)
+    expected, nonce, verifier = json.loads(row[0])
+    if state != expected:
+        raise HTTPException(403)
+    try:
+        async with httpx.AsyncClient(timeout=12, trust_env=False) as http:
+            token = (
+                (
+                    await http.post(
+                        issuer + "/api/oidc/token",
+                        data=dict(
+                            client_id=client,
+                            code=code,
+                            code_verifier=verifier,
+                            redirect_uri=callback_url,
+                            grant_type="authorization_code",
+                        ),
+                    )
+                )
+                .raise_for_status()
+                .json()["id_token"]
+            )
+            keys = (
+                (await http.get(issuer + "/jwks.json"))
+                .raise_for_status()
+                .json()["keys"]
+            )
+        key = next(
+            k for k in keys if k["kid"] == jwt.get_unverified_header(token)["kid"]
+        )
+        claims = jwt.decode(
+            token,
+            jwt.PyJWK.from_dict(key).key,
+            algorithms=["RS256"],
+            issuer=issuer,
+            audience=client,
+            options={"require": ["exp", "iat", "sub", "nonce"]},
+        )
+        if (
+            claims["nonce"] != nonce
+            or claims.get("azp", client) != client
+            or not claims["sub"]
+        ):
+            raise ValueError()
+    except Exception as e:
+        print("OIDC rejected", type(e).__name__, flush=True)
+        raise HTTPException(403) from None
+    # The issuer's owner-only two-factor policy selects the user.
+    response = RedirectResponse(base, 303)
+    response.delete_cookie(
+        "strategy_login", path=base, secure=True, httponly=True, samesite="lax"
+    )
+    check("login")
+    return cookie(response, "strategy_session", 28800)
+
+
+@app.get(base + "{asset}")
+async def static(asset: str, request: Request):
+    if asset not in ("app.js", "style.css") or not session(request):
+        raise HTTPException(403)
+    return FileResponse(web / asset)
+
+
+def snapshot():
+    items = []
+    for slot in ("a", "b"):
+        script = config / slot / "watch.py"
+        if not script.is_file():
+            continue
+        symbol = (script.parent / "symbol").read_text().strip()
+        path = state / ("strategy-" + slot) / "view.json"
+        data = json.loads(path.read_text()) if path.exists() else {}
+        status = subprocess.check_output(
+            [
+                "systemctl",
+                "show",
+                "-p",
+                "ActiveState",
+                "--value",
+                "strategy-" + slot + ".service",
+            ],
+            text=True,
+        ).strip()
+        alive = status in ("active", "activating", "deactivating")
+        old = time.time() - data.get("heartbeat", 0) > 8
+        if alive and old:
+            data = dict(fault="等待进程心跳", rpc=False)
+        archived = db.execute("SELECT 1 FROM archive WHERE slot=?", (slot,)).fetchone()
+        result = data.get("result", "异常退出" if data else "")
+        stage = (
+            ("异常" if data.get("fault") else "运行中")
+            if alive
+            else ("已归档" if archived else "已停止")
+        )
+        items.append(
+            dict(
+                data,
+                id=slot,
+                name=symbol + " · " + slot.upper(),
+                kind="长期",
+                age="只读",
+                state=stage,
+                alive=alive,
+                health=data.get("fault") or "心跳正常",
+                source=script.read_text(),
+                risk=["只读", "未查询", "未查询"],
+                result=result,
+                end="" if alive else data.get("updated", ""),
+                log=data.get("log", ""),
+            )
+        )
+    return dict(items=items, version="只读 · 实盘未授权", gateway=os.environ["GATE"])
+
+
+@app.get(base + "api/status")
+async def status(request: Request):
+    if not session(request):
+        raise HTTPException(401)
+    check("api")
+    return snapshot()
+
+
+@app.post(base + "api/{slot}/{action}")
+async def action(request: Request, slot: str, action: str):
+    if (
+        action not in ("start", "stop", "archive", "restore")
+        or request.headers.get("origin") != origin
+        or request.headers.get("x-strategy") != "local"
+        or not session(request)
+    ):
+        raise HTTPException(403)
+    item = next((i for i in snapshot()["items"] if i["id"] == slot), None)
+    if not item:
+        raise HTTPException(404)
+    if action in ("archive", "restore"):
+        if item["alive"] or not item["end"]:
+            raise HTTPException(409)
+        db.execute(
+            "INSERT OR IGNORE INTO archive VALUES(?)"
+            if action == "archive"
+            else "DELETE FROM archive WHERE slot=?",
+            (slot,),
+        )
+    else:
+        if item["state"] == "已归档" or item["alive"] == (action == "start"):
+            raise HTTPException(409)
+        (queue / (action + "-" + slot)).touch()
+        for _ in range(100):
+            await asyncio.sleep(0.2)
+            if not (queue / (action + "-" + slot)).exists():
+                break
+        if next(i for i in snapshot()["items"] if i["id"] == slot)["alive"] != (
+            action == "start"
+        ):
+            raise HTTPException(503, detail="进程状态未确认")
+    return dict(snapshot(), id=slot)
+
+
+@app.websocket(base + "ws")
+async def ws(sock: WebSocket):
+    if sock.headers.get("origin") != origin or not session(sock):
+        return await sock.close()
+    await sock.accept()
+    try:
+        first = True
+        while session(sock):
+            await sock.send_json(snapshot())
+            if first:
+                check("ws")
+                first = False
+            await asyncio.sleep(1)
+        await sock.close(4401)
+    except (WebSocketDisconnect, OSError):
+        pass

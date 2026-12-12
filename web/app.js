@@ -1,5 +1,5 @@
 const main = document.querySelector('main')
-if(window.managed && /^#session=[a-f0-9]{64}$/.test(location.hash)){
+if(window.managed && !window.production && /^#session=[a-f0-9]{64}$/.test(location.hash)){
   sessionStorage.paper=location.hash.slice(9)
   history.replaceState(null,'','#paper')
 }
@@ -68,7 +68,7 @@ function system(){
   const faults = list.filter(s=>s.fault&&s.state!=='已归档')
   const link = offline?'未知':!active.length?'待启动':active.every(s=>s.rpc)?'已连接':'连接中断或初始化'
   return heading('系统状态')+panel('连接与服务',table(['服务','状态'],window.managed?[
-    ['Trading Server RPC',link],['Gateway · SIM_A',link],
+    ['Trading Server RPC',link],[window.production?'Gateway · '+(manager?.gateway||'—'):'Gateway · SIM_A',link],
     ['行情',offline?'未知':!active.length?'待启动':active.every(s=>s.metrics&&!s.fault)?'正常':'等待有效行情'],
     ['Web / Manager',offline?'连接中断':manager?.error||manager?.version]
   ]:[
@@ -176,7 +176,7 @@ window.onhashchange=()=>{render();window.scrollTo(0,0)}
 function update(data){
   manager=data
   list=data.items
-  document.querySelector('.demo').textContent=offline?'连接中断 · 最后快照':data.error?'进程核对异常':'模拟数据'
+  document.querySelector('.demo').textContent=offline?'连接中断 · 最后快照':data.error?'进程核对异常':window.production?'只读 · 实盘未授权':'模拟数据'
   render()
 }
 async function execute(s,action,value){
@@ -184,7 +184,7 @@ async function execute(s,action,value){
   if(s.paper&&action==='start')return paperAction('review')
   if(s.paper&&action==='revoke')return paperAction('revoke',s.id)
   try{
-    const res=await fetch('/api/'+s.id+'/'+action+(value?'?value='+value:''),{method:'POST',headers:{'X-Strategy':'local'}})
+    const res=await fetch('api/'+s.id+'/'+action+(value?'?value='+value:''),{method:'POST',headers:{'X-Strategy':'local'}})
     const data=await res.json()
     if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'操作未完成')
     if(action==='start'&&current()?.id===s.id) location.hash=data.id
@@ -230,14 +230,16 @@ async function paperAction(action,run=''){
   }
 }
 function connect(){
-  const ws=new WebSocket('ws://'+location.host+'/ws')
+  const ws=new WebSocket(new URL('ws',location.href.replace(/^http/,'ws')))
   ws.onmessage=e=>{offline=false;update(JSON.parse(e.data))}
-  ws.onclose=()=>{
+  ws.onclose=e=>{
+    if(window.production && e.code===4401)return location.reload()
     offline=true
     if(manager)update(manager)
     else document.querySelector('.demo').textContent='连接中断'
     setTimeout(connect,1000)
   }
 }
-if(window.managed) connect()
+if(window.production) fetch('api/status').then(r=>{if(r.status===401) location.reload();else connect()}).catch(connect)
+else if(window.managed) connect()
 else render()
