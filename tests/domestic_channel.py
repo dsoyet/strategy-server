@@ -1,13 +1,13 @@
-"""Loopback mTLS to Trading Server's actual QMT validators. No broker SDK or settings."""
+"""Loopback private channel to Trading Server's actual QMT validators. No broker SDK or settings."""
 
-from contextlib import closing
 import os
-import threading
 import subprocess
-from pathlib import Path
 import sys
+import threading
+from contextlib import closing
+from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import time, monotonic
+from time import monotonic, time
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -31,19 +31,18 @@ def test(folder):
     from trading_server.bootstrap import prepare
 
     prepare(folder)
+    from trading_mcp.phase1_guard import TradingGuard
+    from trading_server.executions import ExecutionJournal
+    from trading_server.qmt import QmtGateway
+    from trading_server.strategy_orders import StrategyOrders
+    from trading_server.strategy_protocol import StrategyClient, decision
+    from trading_server.strategy_rpc import StrategyListener
     from vnpy.event import EventEngine
     from vnpy.trader.engine import MainEngine
     from vnpy_scripttrader import ScriptTraderApp
-    from trading_server.qmt import QmtGateway
-    from trading_server.executions import ExecutionJournal
-    from trading_server.strategy_protocol import StrategyClient
-    from trading_server.strategy_orders import StrategyOrders
-    from reviewer import Reviewer
-    from trading_server.strategy_rpc import StrategyListener
-    from trading_mcp.phase1_guard import TradingGuard
-    from test_strategy_transport import certificates
-    from production.review import binding
+
     from production.admin import validate
+    from production.review import binding
 
     name = "CN_TEST"
     account = "fixture"
@@ -128,29 +127,20 @@ def test(folder):
         read_on_event_thread=lambda f: f(),
         table_rows=lambda table, n: gate.execution_view(table),
     )
-    peer = certificates(folder)
     cfg = dict(
         host="127.0.0.1",
         port=0,
-        cert=str(folder / "localhost.crt"),
-        key=str(folder / "localhost.key"),
-        ca=str(folder / "authority.crt"),
-        enabled=True,
+        source="127.0.0.1",
+        gateway=name,
         audience="cn-test",
-        runner_peer=peer,
-        review_subject="owner",
+        enabled=True,
+        execution_enabled=True,
         web_review=True,
     )
     listener = StrategyListener(runtime, cfg)
     script_engine = MainEngine()
     try:
-        worker = dict(
-            cfg,
-            port=listener.server.server_address[1],
-            server_name="localhost",
-            cert=str(folder / "worker.crt"),
-            key=str(folder / "worker.key"),
-        )
+        worker = cfg | dict(port=listener.server.server_address[1])
         program = """def run(engine):
     args=dict(vt_symbol='600000.SSE',direction='LONG',offset='OPEN',order_type='LIMIT',price='10',volume='100',time_in_force='DAY')
     first=engine.submit('alpha',**args)
@@ -186,11 +176,27 @@ def test(folder):
         manifest["version"] = validate(manifest, program, name)
         client = StrategyClient(worker, binding(manifest, "case", uuid4().hex, "test"))
         orders = StrategyOrders(runtime, cfg)
-        reviewer = Reviewer(orders)
+        pending = {}
 
         def register(c, src=program):
-            c.call(
+            result = c.call(
                 "register", review=c.review, metadata=metadata, source=src, resume=False
+            )
+            pending[c.run] = result["expected"]
+
+        def choose(c, action):
+            decision(
+                worker,
+                dict(
+                    action=action,
+                    expires=int(time()) + 600 if action == "approve" else 0,
+                    session="a" * 64,
+                    expected=pending[c.run],
+                    instance="case",
+                    run=c.run,
+                    version=manifest["version"],
+                    resume=False,
+                ),
             )
 
         def rejected(c, code):
@@ -208,25 +214,7 @@ def test(folder):
             assert str(exc) == "SOURCE_CHANGED", exc
         register(client)
         rejected(client, "NO_GRANT")
-        for bad in [
-            dict(sub="other"),
-            dict(aud="other"),
-            dict(auth_time=int(time()) - 600),
-            dict(amr=["pwd"]),
-            dict(nonce="bad"),
-            dict(failure=True),
-        ]:
-            reviewer.open(client, **bad)
-        reviewer.open(client)
-        assert reviewer.send("approve", origin="https://manager.invalid") == 403
-        assert reviewer.send("approve", "0") == 403
-        rejected(client, "NO_GRANT")
-        reviewer.open(client)
-        assert reviewer.send("approve") == 200
-        assert reviewer.send("approve") == 403
-        assert 1490 < client.call("check")["expires"] - time() <= 1500
-        del reviewer
-        reviewer = Reviewer(orders)
+        choose(client, "approve")
         for _ in range(2):
             subprocess.run(
                 [
@@ -247,44 +235,6 @@ def test(folder):
                 timeout=15,
             )
             assert client.call("check")["ok"]
-
-        # Independent journal and audience. Losing a region must not revoke the other.
-        second_dir = folder / "second"
-        second_dir.mkdir()
-        remote = SimpleNamespace(**(vars(runtime) | {"root": second_dir}))
-        secondary = cfg | {"audience": "second"}
-        other_listener = StrategyListener(remote, secondary)
-        try:
-            other_worker = worker | {
-                "port": other_listener.server.server_address[1],
-                "audience": "second",
-            }
-            regional = StrategyClient(
-                other_worker, binding(manifest, "case", uuid4().hex, "test")
-            )
-            register(regional)
-            web2 = Reviewer(StrategyOrders(remote, secondary))
-            if "--browser" in sys.argv:
-                from review_browser import browser_flow
-
-                browser_flow(web2, regional)
-            else:
-                web2.open(regional)
-                assert web2.send("approve", "15") == 200
-                assert regional.call("check")["ok"]
-                web2.open(regional)
-                assert web2.send("revoke") == 200
-            rejected(regional, "REVOKED")
-            assert client.call("check")["ok"]
-        finally:
-            other_listener.close()
-        try:
-            regional.call("check")
-            raise AssertionError("unreachable region")
-        except OSError:
-            pass
-        assert client.call("check")["ok"]
-        print("independent regional revocation and network failure passed")
 
         def observed(msg):
             if msg == "partial":
@@ -315,33 +265,31 @@ def test(folder):
         engine.stop_strategy()
         gate.trader.order_stock.assert_called_once()
         gate.trader.cancel_order_stock_sysid.assert_called_once()
-        reviewer.open(client)
-        assert reviewer.send("revoke") == 200
+        choose(client, "revoke")
         other = StrategyClient(worker, binding(manifest, "case", uuid4().hex, "test"))
         register(other)
         rejected(other, "NO_GRANT")
-        reviewer.open(other)
-        assert reviewer.send("deny") == 200
+        choose(other, "deny")
         rejected(other, "DENIED")
         stopped = StrategyClient(worker, binding(manifest, "case", uuid4().hex, "test"))
         register(stopped)
-        reviewer.open(stopped)
         stopped.call("retire")
-        assert reviewer.send("approve") == 403
+        try:
+            choose(stopped, "approve")
+            raise AssertionError("retired")
+        except PermissionError:
+            pass
         expiring = StrategyClient(
             worker, binding(manifest, "case", uuid4().hex, "test")
         )
         register(expiring)
-        reviewer.open(expiring)
-        assert reviewer.send("approve", "1") == 200
+        choose(expiring, "approve")
         with closing(orders.connect()) as db, db:
             db.execute(
                 "UPDATE strategy_grants SET expires=0 WHERE run=?", (expiring.run,)
             )
         rejected(expiring, "EXPIRED")
-        print(
-            "OIDC + PKCE, fresh MFA, scope, denial, single use, restart and revoke passed"
-        )
+        print("Web review, scope, denial, single use, restart and revoke passed")
         try:
             client.call("check")
             raise AssertionError("not revoked")
@@ -350,7 +298,7 @@ def test(folder):
         with closing(guard.db()) as db:
             assert db.execute("SELECT count(*) FROM operations").fetchone()[0] == 0
         print(
-            "QMT fixture: ScriptTrader, mTLS, native rules, idempotency, partial, owned cancel, revoke passed"
+            "QMT fixture: ScriptTrader, private channel, native rules, idempotency, partial, owned cancel, revoke passed"
         )
     finally:
         listener.close()

@@ -80,11 +80,11 @@ function system(){
 function detail(s){
   const archived = s.state==='已归档', stopped = s.state==='已停止'
   const trade=window.production&&s.requiresReview
-  const review=trade&&s.approval
+  const review=trade&&s.reviewEnabled
   const remaining=Math.max(0,Math.ceil((s.until||0)-Date.now()/1000))
   const actions = archived?button('恢复归档','restore'):stopped?
     (window.production?button('编辑源码','edit'):'')+(window.managed&&!s.end?'':button('归档','archive'))+(!window.managed&&(s.fault||s.settled)?'':trade&&!review?'':window.production&&s.hasState?button(trade?'审核并全新启动':'全新启动','start')+button(trade?'审核并恢复':'恢复运行','resume','primary'):button(trade?'审核并运行':s.paper?'审核并启动':'启动策略','start','primary')):
-    (review&&s.run?button(s.authorization==='已授权'?'撤销授权':'审核权限','approval'):'')+(s.grant==='ACTIVE'?button('撤销授权','revoke'):'')+button('停止策略','stop')
+    (review&&s.reviewId&&['已授权','等待授权'].includes(s.authorization)?button(s.authorization==='已授权'?'撤销授权':'审核权限','approval'):'')+(s.grant==='ACTIVE'?button('撤销授权','revoke'):'')+button('停止策略','stop')
   const steps = s.steps?.map((x,i)=>`<li class="${i<s.completed?'done':i===s.completed&&!stopped&&!archived?'now':''}">${esc(x)}</li>`).join('')
   const events = s.events?.map(([t,x])=>`<div class="event"><small>${esc(t)}</small>${esc(x)}</div>`).join('')
   const param = s.param ? `<form><label>${esc(s.param[0])} <input aria-label="交易参数" type="number" step="any" min="0.000001" required value="${s.next??s.param[1]}" ${archived?'disabled':''}></label>
@@ -95,7 +95,7 @@ function detail(s){
     <section class="panel" data-state="${s.state}">${(archived||stopped)&&!s.settled&&s.metrics?.length?"<p>停止时快照 · 非结算结果</p>":""}<div class="numbers">${metrics(s.metrics)}</div>
     <div class="message">${status(s)}</div>${s.state!=='运行中'||s.paper?risk(s):''}
     ${s.grant?'<small>模拟授权 · '+esc(s.grant==='ACTIVE'&&!s.alive?'已停止':({ACTIVE:'有效至 '+s.until,REVOKED:'已撤销',EXPIRED:'已到期',INSTANCE_CHANGED:'已失效'})[s.grant]||'已失效')+'</small>':''}
-    ${trade?'<p>'+(!review?'生产审批与交易执行已关闭':s.authorization==='已授权'&&s.alive?'已授权 · 剩余 '+remaining+' 秒':esc(s.authorization||'未授权'))+' · 停止不撤单、不平仓</p>':''}
+    ${trade?'<p>'+(!review?'交易服务未接入':(s.authorization==='已授权'&&s.alive?'已授权 · 剩余 '+remaining+' 秒':esc(s.authorization||'未授权'))+(s.execution?'':' · 实盘执行已关闭'))+' · 停止不撤单、不平仓</p>':''}
     ${s.fault?'<p class="loss">'+esc(s.faultHint||s.fault)+'</p>':''}</section>
     <div class="columns">${chart(s)}${panel('执行进度',steps?'<ol>'+steps+'</ol>':'')}</div>`+
     (s.table?panel('组合明细',table(...s.table)):'')+panel('最近动态',events)+
@@ -136,7 +136,7 @@ main.onclick = e=>{
   if(action==='filter'){filter=e.target.textContent;render();return}
   const s = current()
   if(window.production&&['create','edit'].includes(action)) return editor(action==='edit'?s:null)
-  if(action==='approval'&&s?.approval&&s.run)return location.assign(s.approval+'/review/'+encodeURIComponent(s.run))
+  if(action==='approval'&&s?.reviewEnabled&&s.run)return s.authorization==='已授权'?decide(s,'revoke'):reviewRun(s)
   if(window.managed) return execute(s,action)
   const now = new Date().toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
   if(action==='stop'){
@@ -230,6 +230,46 @@ async function editor(item){
     }catch(e){msg.textContent=e.message;save.disabled=false}
   }
 }
+async function decide(s,action,minutes=0,box=null){
+  const payload={action,minutes,installation:s.installation,version:s.strategyVersion,run:s.run,reviewId:s.reviewId}
+  try{
+    const response=await fetch('api/'+s.id+'/decision',{method:'POST',headers:{'X-Strategy':'local','Content-Type':'application/json'},body:JSON.stringify(payload)})
+    const data=await response.json()
+    if(!response.ok)throw Error(data.detail||'授权状态未确认')
+    box?.close()
+  }catch(e){
+    if(box){
+      box.querySelector('[role=alert]').textContent=e.message
+      box.querySelectorAll('button').forEach(b=>b.disabled=false)
+    }else document.querySelector('.demo').textContent=e.message
+  }
+}
+function reviewRun(s){
+  if(!s.reviewId||document.querySelector('dialog.review'))return
+  const m=s.metadata,box=document.createElement('dialog')
+  box.className='review'
+  const rules=Object.entries(m.rules||{}).map(([symbol,r])=>
+    '<p><strong>'+esc(symbol)+'</strong> · '+esc(r.types.join(' / '))+' · '+esc(r.sides.join(' / '))+
+    '<br>单笔 '+esc(r.max_volume)+' · 累计 '+esc(r.max_total_volume)+' · 限价 '+esc(r.limit_range?.join(' – ')||'不适用')+'</p>').join('')
+  box.innerHTML='<h3>'+esc(s.name)+' · '+(s.resuming?'恢复运行':'全新启动')+'</h3>'+
+    '<p>'+esc(m.gateway)+' · '+esc(m.account)+'<br>合约 '+esc((m.symbols||[m.symbol]).join('、'))+'</p>'+rules+
+    '<p>权限 '+esc(m.permissions.join('、'))+'<br>撤销自身委托 '+(m.permissions.includes('cancel')?'允许':'禁止')+'</p>'+
+    '<details><summary>源码版本 '+esc(s.strategyVersion.slice(0,12))+'</summary><p>'+esc(s.strategyVersion)+'<br>运行 '+esc(s.run)+'<br>依赖 '+esc(s.dependencies)+'</p><pre>'+esc(s.source)+'</pre></details>'+
+    '<p>'+(s.execution?'授权范围内自动交易，无逐笔确认。':'实盘执行已关闭，报单和撤单将被拒绝。')+'停止或撤权不撤单、不平仓。</p>'+
+    '<form><label>有效期（分钟） <input type="number" min="1" step="1" required></label><p role="alert" class="loss"></p>'+
+    '<div class="actions"><button type="button">取消</button><button class="primary">授权并运行</button></div></form>'
+  document.body.append(box)
+  box.onclose=()=>box.remove()
+  const send=action=>{
+    if(offline||current()?.reviewId!==s.reviewId||current().authorization!=='等待授权'){box.close();return}
+    box.querySelectorAll('button').forEach(b=>b.disabled=true)
+    decide(s,action,action==='approve'?box.querySelector('input').valueAsNumber:0,box)
+  }
+  box.querySelector('form').onsubmit=e=>{e.preventDefault();send('approve')}
+  box.querySelector('button').onclick=()=>send('deny')
+  box.oncancel=e=>{e.preventDefault();send('deny')}
+  box.showModal()
+}
 async function execute(s,action,value){
   if(offline||!s)return
   if(s.paper&&action==='start')return paperAction('review')
@@ -241,11 +281,11 @@ async function execute(s,action,value){
     if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'操作未完成')
     if(action==='start'&&current()?.id===s.id) location.hash=data.id
     update(data)
-    if(s.approval&&['start','resume'].includes(action)){
+    if(s.requiresReview&&['start','resume'].includes(action)){
       for(let i=0;i<40;i++){
         const row=current()
         if(!row||row.installation!==s.installation||!row.alive)break
-        if(row.run&&row.run!==s.run&&row.authorization==='等待授权')return location.assign(row.approval+'/review/'+encodeURIComponent(row.run))
+        if(row.run&&row.run!==s.run&&row.authorization==='等待授权')return reviewRun(row)
         await new Promise(resolve=>setTimeout(resolve,250))
       }
     }

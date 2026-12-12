@@ -6,10 +6,10 @@ import signal
 import sqlite3
 import sys
 import threading
-from types import SimpleNamespace
 from datetime import datetime
 from pathlib import Path
 from time import time
+from types import SimpleNamespace
 
 from trading_server.bootstrap import prepare
 
@@ -98,20 +98,19 @@ def denied(*args, **kwargs):
 
 def authorize():
     from trading_server.strategy_protocol import StrategyClient
+
     from production.review import binding
 
     channel = os.environ.get("STRATEGY_CHANNEL")
-    if not channel and os.environ.get("CREDENTIALS_DIRECTORY"):
-        channel = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "strategy.json"
-    if not channel:
-        raise PermissionError("STRATEGY_DISABLED")
-    client = StrategyClient.from_file(
-        channel, binding(manifest, sys.argv[1], view["run"], view["version"])
+    from production.channel import config
+
+    identity = binding(manifest, sys.argv[1], view["run"], view["version"])
+    client = (
+        StrategyClient.from_file(channel, identity)
+        if channel
+        else StrategyClient(config(), identity)
     )
-    review = home / "review.json"
-    review.write_text(json.dumps(client.review))
-    review.chmod(0o600)
-    client.call(
+    result = client.call(
         "register",
         review=client.review,
         source=(slot / "program.py").read_text(),
@@ -119,18 +118,30 @@ def authorize():
         resume=bool(resume),
     )
     publish(
-        authorization="等待授权", stage="等待授权", message="请在交易服务端审核本次运行"
+        authorization="等待授权",
+        stage="等待授权",
+        message="请在详情页确认本次权限",
+        reviewId=result["expected"],
+        dependencies=identity["dependencies"],
+        resuming=bool(resume),
+        execution=result["execution"],
     )
     from time import monotonic
 
     deadline = monotonic() + 600
     while not stop.is_set():
         if monotonic() >= deadline:
+            client.call("retire")
             raise PermissionError("REVIEW_TIMEOUT")
         try:
             publish()
             result = client.call("check")
-            publish(authorization="已授权", until=result["expires"])
+            publish(
+                authorization="已授权",
+                until=result["expires"],
+                stage="运行中",
+                message="已授权，等待策略更新",
+            )
             return client
         except PermissionError as exc:
             if str(exc) != "NO_GRANT":
@@ -234,6 +245,8 @@ def run():
     except Exception as exc:
         failed.append(True)
         reason = {
+            "EXECUTION_DISABLED": "实盘执行已关闭",
+            "RECOVERY_READ_REQUIRED": "恢复缺少持仓、委托或成交读取权限",
             "EXPIRED": "授权过期",
             "REVOKED": "授权已撤销",
             "DENIED": "授权被拒绝",

@@ -8,6 +8,8 @@ let
     LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.zlib ];
     REVISION = revision;
     GATE = gateway;
+    REGION = if remote then "sha" else "sin";
+    RPC_HOST = rpcHost;
     OPENBLAS_NUM_THREADS = "1";
   };
   common = {
@@ -28,16 +30,11 @@ let
     exec ${py} -I -B ${release}/production/admin.py "$@"
   '';
   remote = rpcHost != "127.0.0.1";
-  identity = "/var/lib/strategy-identity/current";
   queue = "/run/strategy-control";
 in {
-  users.groups.strategy-channel = {};
-  users.users.strategy-identity = lib.mkIf (!remote) {
-    isSystemUser = true;
-    group = "strategy-channel";
-  };
   users.groups.strategy-view = {};
   users.groups.strategy-web = {};
+  users.groups.strategy-channel = lib.mkIf (!remote) {};
   environment.etc."strategy-admin".source = admin;
   users.users = {
     strategy-discovery = {
@@ -47,7 +44,7 @@ in {
     strategy-web = {
       isSystemUser = true;
       group = "strategy-web";
-      extraGroups = [ "strategy-view" ];
+      extraGroups = [ "strategy-view" ] ++ lib.optional (!remote) "strategy-channel";
     };
   };
   systemd.tmpfiles.rules = [
@@ -66,43 +63,7 @@ in {
     wantedBy = [ "timers.target" ];
     timerConfig = { OnBootSec = "10s"; OnUnitActiveSec = "3min"; AccuracySec = "5s"; };
   };
-  systemd.timers.strategy-peer = {
-    wantedBy = [ "timers.target" ];
-    timerConfig = { OnBootSec = "1min"; OnUnitActiveSec = "5min"; AccuracySec = "10s"; };
-  };
   systemd.services = {
-    strategy-identity = lib.mkIf (!remote) {
-      wantedBy = [ "multi-user.target" ];
-      after = [ "trading-server.service" ];
-      environment = environment // { RPC_HOST = rpcHost; };
-      serviceConfig = common // {
-        User = "strategy-identity";
-        Group = "strategy-channel";
-        RuntimeDirectory = "strategy-identity";
-        RuntimeDirectoryMode = "0750";
-        WorkingDirectory = "/run/strategy-identity";
-        ExecStart = "${py} -P -B -u -m production.identity serve";
-        Restart = "always";
-        RestartSec = 10;
-        IPAddressDeny = "any";
-        IPAddressAllow = rpcHost;
-      };
-    };
-    strategy-peer = {
-      after = lib.optional (!remote) "strategy-identity.service";
-      environment = environment // { RPC_HOST = rpcHost; };
-      serviceConfig = common // {
-        Type = "oneshot";
-        User = "ss-channel_probe";
-        DynamicUser = true;
-        Group = "strategy-channel";
-        LoadCredential = lib.optionals remote (map (name: "${name}:${identity}/${name}") [ "authority.crt" "leaf.crt" "identity.key" ]);
-        ExecStart = "${py} -P -B -u -m production.identity probe";
-        TimeoutStartSec = 40;
-        IPAddressDeny = "any";
-        IPAddressAllow = rpcHost;
-      };
-    };
     strategy-catalog = {
       environment = environment // { RPC_HOST = rpcHost; };
       serviceConfig = common // {
@@ -126,6 +87,7 @@ in {
       environment = environment // { RPC_HOST = rpcHost; HOME = "/var/lib/strategy-runs/%i"; };
       serviceConfig = common // {
         DynamicUser = true;
+        SupplementaryGroups = lib.optional (!remote) "strategy-channel";
         User = "ss-%i";
         Group = "strategy-view";
         EnvironmentFile = "-/run/strategy-start/%i";

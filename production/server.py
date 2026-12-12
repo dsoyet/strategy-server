@@ -5,19 +5,20 @@ import base64
 import hashlib
 import json
 import os
+import pprint
 import secrets
 import sqlite3
 import subprocess
+import tempfile
 import time
 from pathlib import Path
-from production.admin import valid, unit, SYSTEMCTL, catalog, parse, validate, LIMIT
-import tempfile
-import pprint
 
 import httpx
 import jwt
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+
+from production.admin import LIMIT, SYSTEMCTL, catalog, parse, unit, valid, validate
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 site = os.environ["SITE"]
@@ -261,9 +262,7 @@ def snapshot():
                 installation=directory.name,
                 strategyVersion=manifest["version"],
                 requiresReview="account" in manifest,
-                approval=os.environ.get("APPROVAL_ORIGIN", "")
-                if "account" in manifest
-                else "",
+                reviewEnabled=bool(os.environ.get("REGION")),
                 kind="长期",
                 age=mode + " · " + manifest["version"][:8],
                 state=stage,
@@ -284,7 +283,7 @@ def snapshot():
     return dict(
         items=items,
         revision=os.environ["REVISION"][:12],
-        version="策略授权 · 受限"
+        version="策略授权 · 实盘执行关闭"
         if any(
             i["alive"] and i.get("authorization") == "已授权" and "策略交易" in i["age"]
             for i in items
@@ -395,6 +394,78 @@ async def save(request: Request):
     raise HTTPException(503, detail="安装结果待核对，请检查列表")
 
 
+@app.post(base + "api/{slot}/decision")
+async def decision(request: Request, slot: str):
+    if (
+        request.headers.get("origin") != origin
+        or request.headers.get("x-strategy") != "local"
+        or not session(request)
+    ):
+        raise HTTPException(403)
+    try:
+        raw = await request.body()
+        if len(raw) > 2048:
+            raise ValueError()
+        values = json.loads(raw)
+        if not isinstance(values, dict) or set(values) != {
+            "action",
+            "minutes",
+            "installation",
+            "run",
+            "reviewId",
+            "version",
+        }:
+            raise ValueError()
+        choice = values["action"]
+        minutes = values["minutes"]
+        if (
+            choice not in ("approve", "deny", "revoke")
+            or type(minutes) is not int
+            or not (
+                0 < minutes and minutes * 60 + time.time() < 2**63
+                if choice == "approve"
+                else minutes == 0
+            )
+        ):
+            raise ValueError()
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(422, detail="请检查授权期限和审核内容") from None
+    item = next((i for i in snapshot()["items"] if i["id"] == slot), None)
+    if not (
+        item
+        and item.get("requiresReview")
+        and item.get("reviewEnabled")
+        and item["alive"]
+        and item.get("authorization")
+        == ("已授权" if choice == "revoke" else "等待授权")
+        and item.get("reviewId")
+        and all(item.get(k) == values[k] for k in ("installation", "run", "reviewId"))
+        and item["strategyVersion"] == values["version"]
+    ):
+        raise HTTPException(409, detail="运行实例或版本已变化，请重新核对")
+    from production.channel import decide
+
+    fields = dict(
+        action=choice,
+        run=item["run"],
+        instance=slot,
+        version=item["strategyVersion"],
+        expected=item["reviewId"],
+        resume=item["resuming"],
+        expires=int(time.time()) + minutes * 60 if minutes else 0,
+        session=digest("strategy-review:" + request.cookies["strategy_session"]),
+    )
+    try:
+        await asyncio.to_thread(decide, fields)
+    except PermissionError as exc:
+        raise HTTPException(
+            409, detail="交易服务拒绝本次操作 · " + str(exc)[:64]
+        ) from None
+    except (ValueError, OSError, KeyError):
+        raise HTTPException(503, detail="交易服务未确认，请核对授权状态") from None
+    return {"ok": True}
+
+
 @app.post(base + "api/{slot}/{action}")
 async def action(request: Request, slot: str, action: str):
     if (
@@ -419,8 +490,8 @@ async def action(request: Request, slot: str, action: str):
     else:
         starting = action in ("start", "resume")
         if starting and item.get("requiresReview"):
-            if not item["approval"]:
-                raise HTTPException(403, detail="生产审批关闭，交易策略不可运行")
+            if not item.get("reviewEnabled"):
+                raise HTTPException(403, detail="交易服务未接入")
             if request.query_params.get("installation") != item["installation"]:
                 raise HTTPException(409, detail="版本已变化，请重新审核")
         if action == "resume" and (

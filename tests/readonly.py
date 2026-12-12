@@ -1,10 +1,10 @@
 """Exercise production HTTP and WebSocket policy in an ephemeral local database."""
 
 import os
-import sys
 import sqlite3
-from contextlib import chdir, closing
+import sys
 import time
+from contextlib import chdir, closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
@@ -61,8 +61,9 @@ with TemporaryDirectory() as directory, chdir(directory):
             (server.digest(key), time.time() + 60, "strategy_session", ""),
         )
         client.cookies.set("strategy_session", key, path=base)
-        from production import admin
         import json
+
+        from production import admin
 
         admin.CATALOG = Path(directory) / "catalog"
         admin.CATALOG.write_text(
@@ -96,8 +97,8 @@ with TemporaryDirectory() as directory, chdir(directory):
             ).status_code
             == 409
         )
-        from unittest.mock import patch
         from types import SimpleNamespace
+        from unittest.mock import patch
 
         server.queue = Path(directory) / "inbox"
         server.queue.mkdir()
@@ -186,7 +187,7 @@ with TemporaryDirectory() as directory, chdir(directory):
             saved = client.post(base + "api/source", content=good, headers=headers)
             assert saved.status_code == 200, saved.text
             rows[-1].update(
-                alive=False, state="已停止", requiresReview=True, approval=""
+                alive=False, state="已停止", requiresReview=True, reviewEnabled=False
             )
             assert (
                 client.post(

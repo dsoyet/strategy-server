@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import expect, sync_playwright
 
 web = Path(__file__).resolve().parents[1] / "web"
 origin = "https://test.invalid/strategy/"
@@ -92,18 +92,15 @@ with sync_playwright() as pw:
             expect(page.get_by_text(text, exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         live[0].send(
-            json.dumps({"items": [item | dict(requiresReview=True, approval="")]})
+            json.dumps(
+                {"items": [item | dict(requiresReview=True, reviewEnabled=False)]}
+            )
         )
-        expect(page.locator("main")).to_contain_text("生产审批与交易执行已关闭")
+        expect(page.locator("main")).to_contain_text("交易服务未接入")
         expect(page.get_by_text("启动策略", exact=True)).to_have_count(0)
         live[0].send(
             json.dumps(
-                {
-                    "items": [
-                        item
-                        | dict(requiresReview=True, approval="https://review.invalid")
-                    ]
-                }
+                {"items": [item | dict(requiresReview=True, reviewEnabled=True)]}
             )
         )
         expect(page.get_by_text("审核并运行", exact=True)).to_be_visible()
