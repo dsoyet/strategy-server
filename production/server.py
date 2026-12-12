@@ -367,11 +367,13 @@ async def save(request: Request):
     with tempfile.NamedTemporaryFile(dir=queue.parent / "stage", delete=False) as temp:
         temp.write(source.encode())
     try:
-        os.link(temp.name, request_path)
-    except FileExistsError:
-        raise HTTPException(409, detail="正在保存")
+        # Single Manager, no await between the check and atomic publication.
+        # IN_MOVED_TO wakes DirectoryNotEmpty even for an idle queue.
+        if request_path.exists():
+            raise HTTPException(409, detail="正在保存")
+        os.rename(temp.name, request_path)
     finally:
-        Path(temp.name).unlink()
+        Path(temp.name).unlink(missing_ok=True)
     for _ in range(80):
         await asyncio.sleep(0.15)
         if not request_path.exists():
