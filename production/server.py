@@ -349,7 +349,8 @@ async def save(request: Request):
     previous = request.query_params.get("installation")
     if slot is None and previous is None:
         slot = "web_" + secrets.token_hex(7)
-        previous = "new"
+        # systemd DirectoryNotEmpty ignores filenames ending in .new
+        previous = "create"
     elif not any(
         i["id"] == slot and i["installation"] == previous and i["state"] == "已停止"
         for i in snapshot()["items"]

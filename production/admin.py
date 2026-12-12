@@ -217,13 +217,13 @@ def save_source(file, slot, revision):
             return
         source = f.read(LIMIT + 1).decode("utf8")
     entry = ROOT / slot
-    if revision != "new" and (
+    if revision != "create" and (
         not entry.is_symlink() or entry.readlink().name != revision
     ):
         return
     info = parse(source, catalog())
     deploy(
-        "install" if revision == "new" else "update",
+        "install" if revision == "create" else "update",
         slot,
         os.environ["GATE"],
         json.dumps([info, source]),
