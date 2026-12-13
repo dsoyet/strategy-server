@@ -17,8 +17,8 @@
 - `buy(vt_symbol, price, volume, order_type=OrderType.LIMIT)` 买开，sell 卖平，short 卖开，cover 买平，签名相同。价格和数量使用合约原生单位，满足步长、最小数量和交易所规则。
 - `send_order(vt_symbol, price, volume, direction, offset, order_type=OrderType.LIMIT, *, post_only=False, reduce_only=None, time_in_force=None)`。direction 取 Direction.LONG 或 SHORT。offset 使用 Offset 枚举。成功取得 vt_orderid 字符串只代表已取得编号。市价传 price=0。
 - `cancel_order(vt_orderid)` 按同网关缓存中的真实编号发起撤销，返回 None。等待委托状态及成交回报确认结果。
-- `get_tick(vt_symbol)`、`get_contract(vt_symbol)`、`get_order(vt_orderid)`、`get_account(vt_accountid)`、`get_position(vt_positionid)` 返回原生数据对象，未找到为 None。最新 Tick 可能已过期。
-- `get_all_contracts()`、`get_all_accounts()`、`get_all_positions()`、`get_all_active_orders()`、`get_all_orders()`、`get_all_trades()` 返回所选网关本地 OMS 快照序列，空序列不证明远端无记录。委托看 status、volume、traded、is_active()，成交用 vt_orderid 关联、vt_tradeid 去重。部分成交后撤销只影响剩余量。
+- `get_tick(vt_symbol)`、`get_contract(vt_symbol)`、`get_order(vt_orderid)`、`get_account(vt_accountid)`、`get_position(vt_positionid)` 返回原生数据对象，未找到为 None。最新 Tick 可能已过期。QMT 本地未缓存的合约按需向服务端解析。
+- `get_all_contracts()`、`get_all_accounts()`、`get_all_positions()`、`get_all_active_orders()`、`get_all_orders()`、`get_all_trades()` 返回所选网关数据序列。QMT、IBKR 的活动委托按调用向 Trading Server 查询，以处理当日委托过期和券商活动编号。其他查询使用本地 OMS 快照，空序列不证明远端无记录。委托看 status、volume、traded、is_active()，成交用 vt_orderid 关联、vt_tradeid 去重。部分成交后撤销只影响剩余量。
 - 参数或合约不合法可能抛 ValueError，断线或请求失败可抛 OSError、RuntimeError。UNKNOWN、缺少编号、超时均可能已送达。记录异常与请求编号，暂停交易，重新核对账户、仓位、活动委托及成交，无法确认时人工查证。不能自动重试或用本地状态推断已成交。
 
 | 网关 | 当前原生路由 |

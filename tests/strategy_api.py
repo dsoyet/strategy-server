@@ -90,6 +90,13 @@ with patch(
     )
     engine.cancel_order("TEST.123")
     wire.assert_called_with("cancel_order", "TEST", {"vt_orderid": "TEST.123"})
+    gateway.client = Mock()
+    gateway.client.get_all_active_orders.return_value = [
+        SimpleNamespace(gateway_name="OTHER")
+    ]
+    for kind in ("qmt", "ib"):
+        gateway.remote_status["kind"] = kind
+        assert engine.get_all_active_orders() == []
     gateway.remote_status["state"] = "DISCONNECTED"
     try:
         engine.buy(symbols[0], 10, 1)

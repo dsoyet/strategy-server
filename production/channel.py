@@ -134,6 +134,29 @@ def attach(engine, gateway):
         ready()
         request("cancel_order", name, {"vt_orderid": name + "." + req.orderid})
 
+    local_active = engine.main_engine.get_all_active_orders
+    local_contract = engine.main_engine.get_contract
+
+    def active_orders():
+        # QMT expires DAY orders without a terminal event. IB tracks open IDs separately.
+        if gateway.remote_status.get("kind") not in ("qmt", "ib"):
+            return local_active()
+        ready()
+        return [
+            row
+            for row in gateway.client.get_all_active_orders(timeout=7000)
+            if row.gateway_name == name
+        ]
+
+    def contract_for(symbol):
+        contract = local_contract(symbol)
+        if contract is None and gateway.remote_status.get("kind") == "qmt":
+            ready()
+            contract = gateway.client.resolve_contract(name, symbol, timeout=15000)
+        return contract
+
+    engine.main_engine.get_all_active_orders = active_orders
+    engine.main_engine.get_contract = contract_for
     gateway.send_order = send
     gateway.cancel_order = revoke
     engine.send_order = send_order
