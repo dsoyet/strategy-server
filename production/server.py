@@ -18,6 +18,7 @@ import jwt
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
+from production.orders import project
 from production.admin import LIMIT, SYSTEMCTL, catalog, parse, unit, valid, validate
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -272,6 +273,7 @@ def snapshot():
             if alive
             else ("已归档" if archived else "已停止")
         )
+        project(data, slot, directory.name)
         mode = manifest["gateway"]
         items.append(
             dict(

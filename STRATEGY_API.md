@@ -16,6 +16,7 @@
 
 - `buy(vt_symbol, price, volume, order_type=OrderType.LIMIT)` 买开，sell 卖平，short 卖开，cover 买平，签名相同。价格和数量使用合约原生单位，满足步长、最小数量和交易所规则。
 - `send_order(vt_symbol, price, volume, direction, offset, order_type=OrderType.LIMIT, *, post_only=False, reduce_only=None, time_in_force=None)`。direction 取 Direction.LONG 或 SHORT。offset 使用 Offset 枚举。成功取得 vt_orderid 字符串只代表已取得编号。市价传 price=0。
+- 详情页「委托与成交」自动记录当前安装版本各次运行取得的委托编号和报单参数，无需调用 ui。编号本身只显示「未确认」。运行中读取本地 OMS，停止后由现有区域目录任务约每 3 分钟核对一次，展示最近取得的状态及逐笔成交（北京时间）。未取得编号或 OMS 尚无对应记录时，不根据价格、数量推测归属。停止后仍可能成交。
 - `cancel_order(vt_orderid)` 按同网关缓存中的真实编号发起撤销，返回 None。等待委托状态及成交回报确认结果。
 - `get_tick(vt_symbol)`、`get_contract(vt_symbol)`、`get_order(vt_orderid)`、`get_account(vt_accountid)`、`get_position(vt_positionid)` 返回原生数据对象，未找到为 None。最新 Tick 可能已过期。QMT 本地未缓存的合约按需向服务端解析。
 - `get_all_contracts()`、`get_all_accounts()`、`get_all_positions()`、`get_all_active_orders()`、`get_all_orders()`、`get_all_trades()` 返回所选网关数据序列。QMT、IBKR 的活动委托按调用向 Trading Server 查询，以处理当日委托过期和券商活动编号。其他查询使用本地 OMS 快照，空序列不证明远端无记录。委托看 status、volume、traded、is_active()，成交用 vt_orderid 关联、vt_tradeid 去重。部分成交后撤销只影响剩余量。

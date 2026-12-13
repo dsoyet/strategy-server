@@ -30,7 +30,8 @@ main.send_order.side_effect = lambda req, name: gateway.send_order(req)
 main.cancel_order.side_effect = lambda req, name: gateway.cancel_order(req)
 main.get_order.return_value = OrderData("TEST", "ONE", Exchange.LOCAL, "123")
 engine = ScriptEngine(main, Mock())
-attach(engine, gateway)
+record = Mock()
+attach(engine, gateway, record)
 tick = SimpleNamespace(vt_symbol=symbols[0], last_price=9)
 engine.quotes = lambda: iter([tick])
 engine.wait_quote = lambda timeout: tick
@@ -60,6 +61,8 @@ with patch(
         exec(source, ns)
         ns["run"](engine)
     assert wire.call_count == 2 and engine.ui.call_count == 2
+    assert record.call_count == 2 and record.call_args.args[0] == "TEST.123"
+    assert record.call_args.args[1].vt_symbol == "ONE.LOCAL"
     engine.save_state.assert_called_with({"vt_orderid": "TEST.123"})
     engine.load_state = lambda: {"trigger": 9}
     ns["run"](engine)
@@ -94,8 +97,26 @@ with patch(
         wire.call_args.args[2]["price"] is None
         and wire.call_args.args[2]["offset"] == "CLOSE"
     )
+    count = record.call_count
     engine.cancel_order("TEST.123")
+    assert record.call_count == count
     wire.assert_called_with("cancel_order", "TEST", {"vt_orderid": "TEST.123"})
+    # Recording failures must not change a successful return or cause a resend.
+    with patch("production.channel.logging.exception") as logged:
+        record.side_effect = OSError("disk full")
+        sent = wire.call_count
+        assert engine.buy(symbols[0], 10, 1) == "TEST.123"
+        assert wire.call_count == sent + 1 and logged.called
+        record.side_effect = None
+    failure = RuntimeError("UNKNOWN")
+    failure.vt_orderid = "TEST.456"
+    wire.side_effect = failure
+    try:
+        engine.buy(symbols[0], 10, 1)
+        raise AssertionError("unknown outcome was swallowed")
+    except RuntimeError as exc:
+        assert exc is failure and record.call_args.args[0] == "TEST.456"
+    wire.side_effect = None
     gateway.client = Mock()
     gateway.client.get_all_active_orders.return_value = [
         SimpleNamespace(gateway_name="OTHER")

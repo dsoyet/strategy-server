@@ -70,6 +70,9 @@ in {
         Type = "oneshot";
         User = "strategy-discovery";
         Group = "strategy-view";
+        BindReadOnlyPaths = [ "/var/lib/private/strategy-runs:/run/strategy-views" ];
+        StateDirectory = "strategy-discovery";
+        StateDirectoryMode = "0750";
         RuntimeDirectory = "strategy-discovery";
         RuntimeDirectoryMode = "0750";
         RuntimeDirectoryPreserve = "yes";

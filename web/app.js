@@ -114,7 +114,7 @@ function detail(s){
     ${s.fault?'<p class="loss">'+esc(s.faultHint||s.fault)+'</p>':''}</section>
     <div class="columns">${chart(s)}${panel('执行进度',steps?'<ol>'+steps+'</ol>':'')}</div>`+
     (s.table?panel('组合明细',table(...s.table)):'')+panel('最近动态',events)+
-    fold('策略参数',param)+fold('委托与成交', (s.orders?table(['委托','方向','数量','价格','状态'],s.orders):'暂无委托')+
+    fold('策略参数',param)+fold('委托与成交', (s.orders?table(window.production?['委托','合约','方向','数量','价格','状态']:['委托','方向','数量','价格','状态'],s.orders):'暂无委托')+
       (s.fills?table(['成交时间','委托','数量','成交价'],s.fills):'暂无成交'))+
     fold(window.production?'策略源码':'策略源码 · 示例片段','<pre>'+esc(s.source)+'</pre>')+fold('运行日志','<pre>'+esc(s.log)+'</pre>')
 }

@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 
 from trading_server.bootstrap import prepare
+from production.orders import collect, update
 
 prepare(Path.cwd())
 from vnpy.rpc import RpcClient
@@ -40,6 +41,7 @@ try:
         raise
     states = {name: row["state"] for name, row in server["gateways"].items()}
     switches = set()
+    tracked = collect()
     for name, observed in server["gateways"].items():
         if not observed["enabled"]:
             continue
@@ -56,9 +58,14 @@ try:
         )
         rows[name] = row
         try:
+            observed_at = time.time()
             snap = rpc.get_gateway_snapshot(name, timeout=10000)
         except Exception:  # A disconnected gateway must not hide other gateways.
             continue
+        try:
+            update(tracked, name, snap, observed_at)
+        except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+            print("委托快照暂不可用", name, type(exc).__name__)
         status = snap["status"]
         states[name] = status["state"]
         policy = status.get("strategy", {})

@@ -151,6 +151,19 @@ with sync_playwright() as pw:
         live[0].send(json.dumps({"items": [item]}))
         page.get_by_text("追踪", exact=True).click()
         expect(page.get_by_text("启动策略", exact=True)).to_be_visible()
+        order = ["TEST.123", "ONE.LOCAL", "买开", "2", "10", "未确认"]
+        live[0].send(json.dumps({"items": [item | {"orders": [order]}]}))
+        page.get_by_text("委托与成交", exact=True).click()
+        expect(page.get_by_text("未确认", exact=True)).to_be_visible()
+        expect(page.get_by_text("ONE.LOCAL", exact=True)).to_be_visible()
+        expect(page.locator("details[open]")).to_contain_text("暂无成交")
+        order[-1] = "部分成交"
+        fill = ["2026-01-01 12:00:00", "TEST.123", "1", "9.5"]
+        live[0].send(
+            json.dumps({"items": [item | {"orders": [order], "fills": [fill]}]})
+        )
+        expect(page.get_by_text("部分成交", exact=True)).to_be_visible()
+        expect(page.get_by_text("9.5", exact=True)).to_be_visible()
         live[0].send(json.dumps({"items": [item | {"hasState": True}]}))
         for text in ("全新启动", "恢复运行"):
             expect(page.get_by_text(text, exact=True)).to_be_visible()

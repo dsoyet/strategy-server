@@ -35,6 +35,7 @@ if (
 ):
     raise RuntimeError("version mismatch")
 from production.markets import Markets, StopEvent
+from production.orders import receipt, reconcile
 from production.state import Checkpoint
 
 stop = StopEvent()
@@ -114,7 +115,52 @@ def run():
 
     from production.channel import attach
 
-    attach(engine, gateway)
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS submissions(installation TEXT, run TEXT, receipt TEXT)"
+    )
+    receipts = view["receipts"] = [
+        json.loads(row[0])
+        for row in db.execute(
+            "SELECT receipt FROM submissions WHERE installation=? ORDER BY rowid",
+            (slot.name,),
+        )
+    ]
+    previous = home / "view.json"
+    if receipts and previous.exists():
+        try:
+            last = json.loads(previous.read_bytes())
+            if last.get("installation") == slot.name:
+                saved = {(r["run"], r["id"]): r for r in last.get("receipts", [])}
+                receipts[:] = [saved.get((r["run"], r["id"]), r) for r in receipts]
+        except (OSError, ValueError):
+            pass
+
+    def record(oid, req, sent, account, rejected):
+        row = receipt(view["run"], account, oid, req, sent, rejected)
+        with lock:
+            db.execute(
+                "INSERT INTO submissions VALUES(?,?,?)",
+                (slot.name, view["run"], json.dumps(row)),
+            )
+            receipts.append(row)
+            publish()
+
+    def refresh():
+        if receipts:
+            try:
+                with lock:
+                    reconcile(
+                        receipts,
+                        gate,
+                        gateway.remote_status.get("trading_account"),
+                        main.get_all_orders(),
+                        main.get_all_trades(),
+                        time(),
+                    )
+            except Exception:
+                print("委托与成交快照暂不可用", flush=True)
+
+    attach(engine, gateway, record)
     engine.save_state = lambda state: change_state(checkpoint.save_state, state)
     engine.load_state = checkpoint.load_state
     engine.clear_state = lambda: change_state(checkpoint.clear_state)
@@ -150,6 +196,7 @@ def run():
         while engine.strategy_thread and engine.strategy_thread.is_alive():
             if stop.is_set():
                 engine.strategy_active = False
+            refresh()
             publish()
             engine.strategy_thread.join(1)
     except Exception as exc:
@@ -160,6 +207,7 @@ def run():
         if engine.strategy_thread and engine.strategy_thread.is_alive():
             stop.set()
         engine.stop_strategy()
+        refresh()
         book.close()
         main.close()
     publish(

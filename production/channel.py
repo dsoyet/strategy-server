@@ -1,6 +1,8 @@
 """Connect ScriptTrader's existing order route to the regional Trading Server."""
 
 import json
+import logging
+from time import time
 import os
 import socket
 from contextvars import ContextVar
@@ -35,11 +37,14 @@ def request(method, gateway, payload):
     if result["state"] in ("REJECTED", "UNKNOWN", "FAILED") or (
         method == "send_order" and not result.get("vt_orderid")
     ):
-        raise RuntimeError(f"{result['state']} {key} {result.get('code', '')}")
+        error = RuntimeError(f"{result['state']} {key} {result.get('code', '')}")
+        error.vt_orderid = result.get("vt_orderid")
+        error.rejected = result["state"] == "REJECTED"
+        raise error
     return result
 
 
-def attach(engine, gateway):
+def attach(engine, gateway, record=None):
     name = gateway.gateway_name
     native = engine.send_order
     cancel = engine.cancel_order
@@ -80,25 +85,41 @@ def attach(engine, gateway):
                 raise ValueError("UNSUPPORTED_ORDER_OPTION")
             if tif is None:
                 tif = "GTC" if kind == "binance_spot" else "DAY"
-        result = request(
-            "send_order",
-            name,
-            dict(
-                vt_symbol=req.vt_symbol,
-                direction=req.direction.name,
-                offset=offset,
-                order_type=req.type.name,
-                volume=format(Decimal(str(req.volume)), "f"),
-                price=None
-                if req.type == OrderType.MARKET
-                else format(Decimal(str(req.price)), "f"),
-                time_in_force=tif,
-                post_only=post,
-                reduce_only=False if reduce is None else reduce,
-            ),
-        )
+        sent = time()
+        account = gateway.remote_status.get("trading_account")
+
+        def track(oid, rejected=False):
+            if record and oid and oid.startswith(name + "."):
+                try:
+                    record(oid, req, sent, account, rejected)
+                except Exception:
+                    # An observation failure must never turn a sent order into a retry.
+                    logging.exception("委托记录失败 %s", oid)
+
+        try:
+            result = request(
+                "send_order",
+                name,
+                dict(
+                    vt_symbol=req.vt_symbol,
+                    direction=req.direction.name,
+                    offset=offset,
+                    order_type=req.type.name,
+                    volume=format(Decimal(str(req.volume)), "f"),
+                    price=None
+                    if req.type == OrderType.MARKET
+                    else format(Decimal(str(req.price)), "f"),
+                    time_in_force=tif,
+                    post_only=post,
+                    reduce_only=False if reduce is None else reduce,
+                ),
+            )
+        except RuntimeError as exc:
+            track(getattr(exc, "vt_orderid", None), getattr(exc, "rejected", False))
+            raise
         if not result.get("vt_orderid", "").startswith(name + "."):
             raise RuntimeError("UNKNOWN 请核对委托和成交")
+        track(result["vt_orderid"])
         return result["vt_orderid"]
 
     def send_order(
