@@ -31,13 +31,13 @@ def valid(slot):
 def validate(info, source, gateway):
     if not isinstance(info, dict):
         raise ValueError("manifest fields")
-    required = {"name", "gateway", "permissions"}
+    required = {"name", "gateway"}
     if (
         ("symbol" in info) == ("symbols" in info)
         or not required <= info.keys()
         or info.keys()
         - required
-        - {"symbol", "symbols", "stale_seconds", "account", "rules"}
+        - {"symbol", "symbols", "stale_seconds"}
     ):
         raise ValueError("manifest fields")
     if not isinstance(info["name"], str) or not 1 <= len(info["name"].strip()) <= 40:
@@ -61,41 +61,6 @@ def validate(info, source, gateway):
         or not all(type(n) is int and n > 0 for n in ttl.values())
     ):
         raise ValueError("stale_seconds")
-    rights = info["permissions"]
-    allowed = {
-        "market.read",
-        "account.read",
-        "position.read",
-        "order.read",
-        "trade.read",
-        "submit",
-        "cancel",
-    }
-    if (
-        not isinstance(rights, list)
-        or "market.read" not in rights
-        or not set(rights) <= allowed
-        or len(set(rights)) != len(rights)
-    ):
-        raise ValueError("permissions")
-    if (
-        "account" in info
-        or "rules" in info
-        or set(rights) - {"market.read", "account.read"}
-    ):
-        if (
-            not isinstance(info.get("account"), str)
-            or not info["account"]
-            or not isinstance(info.get("rules", {}), dict)
-        ):
-            raise ValueError("account")
-        rules = info.get("rules", {})
-        if (
-            not rules.keys() <= set(symbols)
-            or bool(rules) != ("submit" in rights)
-            or ("cancel" in rights and not rules)
-        ):
-            raise ValueError("rules")
     if not isinstance(source, str) or not source.strip():
         raise ValueError("source")
     return hashlib.sha256(
@@ -117,59 +82,6 @@ def catalog():
     except (OSError, ValueError, KeyError):
         pass
     raise ValueError("合约目录暂不可用，请稍后重试")
-
-
-def validate_scope(info, caps):
-    from decimal import Decimal
-
-    def amount(value):
-        if (
-            not isinstance(value, str)
-            or not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,12})?", value)
-            or Decimal(value) <= 0
-        ):
-            raise ValueError("数量和价格必须使用正十进制字符串")
-        return Decimal(value)
-
-    policy = caps.get("declaration") or {}
-    if (
-        not info.get("account")
-        or info["account"] != policy.get("account")
-        or caps.get("state") != "READY"
-    ):
-        raise ValueError("交易账户不可核实")
-    if not re.fullmatch("[A-Za-z0-9_.:-]{1,128}", info["account"]):
-        raise ValueError("交易账户标识")
-    for rule in info.get("rules", {}).values():
-        if not isinstance(rule, dict) or set(rule) != {
-            "types",
-            "sides",
-            "max_volume",
-            "max_total_volume",
-            "limit_range",
-        }:
-            raise ValueError("请完整声明交易风险范围")
-        for key in ("types", "sides"):
-            values = rule[key]
-            if (
-                not isinstance(values, list)
-                or not values
-                or len(set(values)) != len(values)
-                or not set(values) <= set(policy[key])
-            ):
-                raise ValueError("不支持的方向或委托类型")
-        if amount(rule["max_volume"]) > amount(rule["max_total_volume"]):
-            raise ValueError("单笔数量超过累计上限")
-        limits = rule["limit_range"]
-        if "LIMIT" in rule["types"]:
-            if (
-                not isinstance(limits, list)
-                or len(limits) != 2
-                or amount(limits[0]) > amount(limits[1])
-            ):
-                raise ValueError("限价范围无效")
-        elif limits is not None:
-            raise ValueError("市价单不能保证成交价格")
 
 
 def parse(source, caps):
@@ -219,12 +131,6 @@ def parse(source, caps):
             raise ValueError("当前区域不支持该网关")
         caps = caps["gateways"][name]
     validate(info, source, caps["gateway"])
-    if (
-        set(info["permissions"]) - {"market.read", "account.read"}
-        or "account" in info
-        or "rules" in info
-    ):
-        validate_scope(info, caps)
     if not set(info.get("symbols", [info.get("symbol")])) <= set(caps["symbols"]):
         raise ValueError("存在当前区域合约目录中没有的合约")
     return info

@@ -7,11 +7,9 @@ import threading
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
-from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from production.state import Checkpoint, reconcile
+from production.state import Checkpoint
 
 
 def expect(kind, function, *args):
@@ -98,58 +96,5 @@ with TemporaryDirectory() as tmp:
     assert a.load_state() is None
     expect(RuntimeError, create, db, "other", "install")
     assert create(db, "other", "install", "two").load_state() == {}
-    if sys.platform == "linux":
-        from production.isolated import run
-
-        a.stopping = threading.Event()
-        run(
-            a,
-            """
-def run(engine):
-    assert engine.load_state() is None
-    value={"x":"价"*10920}
-    assert engine.save_state(value) is None
-    for bad in [[],{"a":float('nan')},{"a":(0,)},{1:1},{"x":"价"*10921}]:
-        try:
-            engine.save_state(bad)
-        except ValueError:
-            continue
-        raise AssertionError()
-    assert engine.load_state()==value
-    assert engine.clear_state() is None and engine.load_state() is None
-    engine.save_state({"peak":9})
-""",
-        )
-        assert a.load_state() == {"peak": 9}
-        db.execute("PRAGMA query_only=ON")
-        run(
-            a,
-            """
-def run(engine):
-    try:
-        engine.save_state({})
-    except RuntimeError:
-        assert engine.load_state()=={"peak":9}
-        return
-    raise AssertionError()
-""",
-        )
-        print("isolated worker passed")
     db.close()
-
-api = SimpleNamespace()
-client = Mock()
-data = dict(positions=1, trades=2, active_orders=0, unsettled=0)
-for field in ("unsettled", "active_orders"):
-    client.call.return_value = data | {field: 1}
-    expect(PermissionError, reconcile, api, client, "previous", Mock())
-client.call.return_value = data
-reconcile(api, client, "previous", Mock())
-for table in ("positions", "orders", "trades"):
-    expect(PermissionError, api.submit)
-    expect(PermissionError, api.cancel)
-    api.read(table)
-client.submit.assert_not_called()
-client.cancel.assert_not_called()
-assert api.submit() == client.submit.return_value
-print("checkpoint isolation, durability, failure and reconciliation passed")
+print('checkpoint passed')

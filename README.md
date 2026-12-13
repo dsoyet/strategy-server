@@ -1,36 +1,10 @@
 # Strategy Server
 
-[STRATEGY_API.md · AI 单文件策略编写契约](STRATEGY_API.md) · [Phase 6A 常驻身份与隔离审批验收](PHASE6A.md) · [Phase 5B 上线与验收](PHASE5B.md)
+[AI 策略接口和单文件示例](STRATEGY_API.md) · [生产入口](production/server.py) · [运行器](production/runner.py)
 
-纯行情驱动使用 `engine.quotes()`。需要休市唤醒、定期检查或按时退出时，使用 `engine.wait_quote(timeout=1.0)`，参见 [混合驱动示例](STRATEGY_API.md#wait-quote)。
+Authelia 登录后在 /strategy/ 新建、粘贴并保存，点击启动即在该区域的真实网关执行。程序可信，每实例独立 systemd 进程，停止不撤单、不平仓。旧格式保留原文，须先编辑保存。历史实验仅供复现。
 
-在目标区域点击「新建策略」，通过「区域能力」核对网关与合约，粘贴带 STRATEGY 的 Python 3.13 源码。保存后保持停止，手动启动才运行。停止后可编辑源码。交易声明在详情页按次审核，生产执行已开启，授权后可真实报撤。见[交易声明和授权流程](STRATEGY_API.md#approval)。CLI 方式见下文。
-
-个人策略管理 · 已验收的 [UI 基线](https://github.com/dsoyet/strategy-server/tree/ui-v1) 与 [Phase 2 隔离实验](PHASE2.md)。[架构调查](RESEARCH.md) · [界面规范](AGENTS.md) · [模拟声明](web/scenarios.js)
-
-## [Phase 5A 多合约与策略级授权](PHASE5A.md)
-
-策略级授权与交易执行仅在隔离环境验证。
-
-## Phase 4B 自定义只读策略
-
-[安装、更新、移除及验收记录](PHASE4B.md) · [价格监控](examples/price) · [买卖价差](examples/spread)
-
-## Phase 4A 生产只读
-
-[部署与验收记录](PHASE4A.md) · [独立生产入口](production/server.py) · [NixOS 运行模块](production/module.nix)。生产只运行受信只读策略。以下阶段仍使用本地隔离环境。
-
-## Phase 3B 策略授权演练
-
-[完整实验报告](PHASE3B.md) · [策略脚本](app/paper.py) · [权限声明](app/paper.json)
-
-按下方说明准备依赖，相邻 Trading Server 需要包含 850be05。用以下命令启动本地独立模拟环境，浏览器将打开 8767 授权会话。
-
-```powershell
-../trading-server/.venv/Scripts/python.exe -B app/sandbox.py
-```
-
-点击「审核并启动」核对本次实例、源码和权限。授权后自动模拟成交、挂单和撤单。每个新运行实例独立审核。停止或撤权不会平仓或撤单。退出前先在页面停止策略，然后在启动器终端按 Ctrl+C。请勿转发启动链接。该实验只支持本机受信示例，不连接真实账户。
+命令行仍可用 Python 3.13 运行 `python strategy.py install ovh my_price examples/price`。更新用 update，移除用 `python strategy.py remove ovh my_price`。目标可换为 aliyun。先核对网关与合约。CLI 使用 manifest.json 和 program.py，元数据与 Web 文件相同。
 
 ## Phase 3A 本地运行
 
@@ -93,7 +67,3 @@ web/scenarios.js 是模拟传输层，web/app.js 按字段渲染。新增场景�
 ```powershell
 uv run --no-project --python 3.13 --with playwright python tests/preview.py
 ```
-
-Phase 1 与 Phase 2 已验收。8765 仅用于原型回归。8766 是 Phase 3A 独立运行入口，使用相同的界面组件。
-
-使用 [自定义状态与追踪止损示例](STRATEGY_API.md#checkpoint) 保存实例快照。显式选择恢复运行，默认启动不继承旧值。运行 `python tests/checkpoint.py` 验证 SQLite 和恢复保护，Linux 同时验证隔离子进程。

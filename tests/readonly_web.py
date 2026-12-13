@@ -144,19 +144,9 @@ with sync_playwright() as pw:
         for text in ("全新启动", "恢复运行"):
             expect(page.get_by_text(text, exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        live[0].send(
-            json.dumps(
-                {"items": [item | dict(requiresReview=True, reviewEnabled=False)]}
-            )
-        )
-        expect(page.locator("main")).to_contain_text("交易服务未接入")
+        live[0].send(json.dumps({"items": [item | dict(legacy=True)]}))
+        expect(page.locator("main")).to_contain_text("旧版源码")
         expect(page.get_by_text("启动策略", exact=True)).to_have_count(0)
-        live[0].send(
-            json.dumps(
-                {"items": [item | dict(requiresReview=True, reviewEnabled=True)]}
-            )
-        )
-        expect(page.get_by_text("审核并运行", exact=True)).to_be_visible()
         assert not errors, errors
         page.close()
         print(width, "production passed")

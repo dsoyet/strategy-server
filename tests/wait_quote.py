@@ -1,4 +1,4 @@
-"""Timed and event-driven waits, including a blocked RPC and the real Linux child."""
+"""Timed and event-driven waits, including a blocked RPC."""
 
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +14,6 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 from vnpy.trader.event import EVENT_TICK
 
-from production.isolated import run as isolated
 from production.markets import Markets, StopEvent
 
 A, B = "ONE.LOCAL", "TWO.LOCAL"
@@ -223,50 +222,6 @@ def verify_closed_session():
     print("closed session: deadlines, queries, UI and natural completion passed")
 
 
-def verify_child():
-    with feed() as (book, emit, rpc):
-        messages = []
-        waiting = Event()
-
-        def log(text):
-            messages.append(text)
-            if text == "ready":
-                emit(tick())
-            if text == "stopping":
-                waiting.set()
-
-        api = SimpleNamespace(
-            stopping=book.stop,
-            event=log,
-            quotes=book.quotes,
-            wait_quote=book.wait_quote,
-        )
-        script = """
-def run(engine):
-    import time
-    start=time.monotonic()
-    assert engine.wait_quote(timeout=0.07) is None
-    assert time.monotonic()-start>=0.06
-    engine.event("ready")
-    assert engine.wait_quote().last_price==10
-    assert engine.wait_quote(0) is None
-    engine.event("stopping")
-    assert engine.wait_quote(30) is None
-    assert engine.stopping.is_set()
-    engine.event("stopped")
-"""
-        with ThreadPoolExecutor(1) as pool:
-            result = pool.submit(isolated, api, script)
-            assert waiting.wait(4), messages
-            sleep(0.04)
-            book.stop.set()
-            result.result(1)
-        assert messages == ["ready", "stopping", "stopped"] and len(rpc.mock_calls) == 1
-        print("isolated Python child: quiet timeout, tick and stop passed")
-
-
 if __name__ == "__main__":
     verify_waits()
     verify_closed_session()
-    if sys.platform == "linux":
-        verify_child()

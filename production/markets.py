@@ -5,7 +5,7 @@ from time import monotonic, time
 
 
 class StopEvent(Event):
-    """One signal for the running script, its IPC bridge and quote waiters."""
+    """One signal for the running script, its quote waiters."""
 
     def __init__(self):
         super().__init__()
@@ -42,10 +42,42 @@ class Markets:
         self.states = {}
         self.view_renewed = set()
         self.online = False
+        self.initial = Event()
+
+    def start(self):
+        from vnpy.event import Event as Message
+
+        # Queue a marker after the RPC snapshot so one-shot scripts see the OMS cache.
+        marker = "strategy.snapshot"
+
+        def synced(_):
+            with self.changed:
+                self.initial.set()
+                self.changed.notify_all()
+
+        self.engine.event_engine.register(marker, synced)
+        self.marker = Message(marker)
+        try:
+            self._next(monotonic())
+            with self.changed:
+                self.changed.wait_for(
+                    lambda: self.initial.is_set() or self.stop.is_set(), timeout=12
+                )
+        finally:
+            self.engine.event_engine.unregister(marker, synced)
+
+    def subscribe(self, vt_symbols):
+        with self.changed:
+            for symbol in vt_symbols:
+                if symbol not in self.limit:
+                    if not self.engine.get_contract(symbol):
+                        raise ValueError("UNKNOWN_CONTRACT")
+                    self.limit[symbol] = 3
+                    self.symbols = [*self.symbols, symbol]
 
     def get_tick(self, symbol):
         if symbol not in self.limit:
-            raise PermissionError("SYMBOL_FORBIDDEN")
+            return None
         with self.changed:
             tick = self.cache.get(symbol)
             if tick and self.ready() and self.fresh(symbol, tick):
@@ -242,6 +274,8 @@ class Markets:
                         )
                     self.event("RPC 快照同步")
                     self.online = True
+                    if hasattr(self, "marker") and not self.initial.is_set():
+                        self.engine.event_engine.put(self.marker)
                 if self.gateway.remote_status["state"] != "READY":
                     raise ConnectionError()
                 self.poll()

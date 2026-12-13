@@ -173,10 +173,6 @@ def execute(row, home):
         main.event_engine.register(EVENT_SCRIPT_LOG, log)
         stream = quotes(engine, g, inbox)
         engine.quotes = lambda: stream
-        if row["strategy"] == "paper":
-            from authorization import attach
-
-            attach(engine, rid)
         # ScriptTrader imports by basename. Do not resolve app/observer.py on reload.
         path = home / f"run_{rid}.py"
         tmp = path.with_suffix(".tmp")

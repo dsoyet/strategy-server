@@ -266,9 +266,7 @@ def snapshot():
             if alive
             else ("已归档" if archived else "已停止")
         )
-        mode = "只读"
-        if "account" in manifest:
-            mode = "策略交易" if "submit" in manifest["permissions"] else "只读"
+        mode = manifest["gateway"]
         items.append(
             dict(
                 data,
@@ -276,8 +274,17 @@ def snapshot():
                 name=manifest["name"],
                 installation=directory.name,
                 strategyVersion=manifest["version"],
-                requiresReview="account" in manifest,
-                reviewEnabled=bool(os.environ.get("REGION")),
+                legacy=bool(
+                    manifest.keys()
+                    - {
+                        "name",
+                        "version",
+                        "gateway",
+                        "symbol",
+                        "symbols",
+                        "stale_seconds",
+                    }
+                ),
                 kind="长期",
                 age=mode + " · " + manifest["version"][:8],
                 state=stage,
@@ -405,78 +412,6 @@ async def save(request: Request):
     raise HTTPException(503, detail="安装结果待核对，请检查列表")
 
 
-@app.post(base + "api/{slot}/decision")
-async def decision(request: Request, slot: str):
-    if (
-        request.headers.get("origin") != origin
-        or request.headers.get("x-strategy") != "local"
-        or not session(request)
-    ):
-        raise HTTPException(403)
-    try:
-        raw = await request.body()
-        if len(raw) > 2048:
-            raise ValueError()
-        values = json.loads(raw)
-        if not isinstance(values, dict) or set(values) != {
-            "action",
-            "minutes",
-            "installation",
-            "run",
-            "reviewId",
-            "version",
-        }:
-            raise ValueError()
-        choice = values["action"]
-        minutes = values["minutes"]
-        if (
-            choice not in ("approve", "deny", "revoke")
-            or type(minutes) is not int
-            or not (
-                0 < minutes and minutes * 60 + time.time() < 2**63
-                if choice == "approve"
-                else minutes == 0
-            )
-        ):
-            raise ValueError()
-    except (TypeError, ValueError, OverflowError):
-        raise HTTPException(422, detail="请检查授权期限和审核内容") from None
-    item = next((i for i in snapshot()["items"] if i["id"] == slot), None)
-    if not (
-        item
-        and item.get("requiresReview")
-        and item.get("reviewEnabled")
-        and item["alive"]
-        and item.get("authorization")
-        == ("已授权" if choice == "revoke" else "等待授权")
-        and item.get("reviewId")
-        and all(item.get(k) == values[k] for k in ("installation", "run", "reviewId"))
-        and item["strategyVersion"] == values["version"]
-    ):
-        raise HTTPException(409, detail="运行实例或版本已变化，请重新核对")
-    from production.channel import decide
-
-    fields = dict(
-        action=choice,
-        run=item["run"],
-        instance=slot,
-        version=item["strategyVersion"],
-        expected=item["reviewId"],
-        resume=item["resuming"],
-        expires=int(time.time()) + minutes * 60 if minutes else 0,
-        session=digest("strategy-review:" + request.cookies["strategy_session"]),
-    )
-    try:
-        await asyncio.to_thread(decide, fields)
-    except PermissionError as exc:
-        raise HTTPException(
-            409, detail="交易服务拒绝本次操作 · " + str(exc)[:64]
-        ) from None
-    except (ValueError, OSError, KeyError):
-        raise HTTPException(503, detail="交易服务未确认，请核对授权状态") from None
-    return {"ok": True}
-
-
 @app.post(base + "api/{slot}/{action}")
 async def action(request: Request, slot: str, action: str):
     if (
@@ -500,11 +435,11 @@ async def action(request: Request, slot: str, action: str):
         )
     else:
         starting = action in ("start", "resume")
-        if starting and item.get("requiresReview"):
-            if not item.get("reviewEnabled"):
-                raise HTTPException(403, detail="交易服务未接入")
+        if starting:
+            if item["legacy"]:
+                raise HTTPException(409, detail="旧版策略，请编辑并保存新版本")
             if request.query_params.get("installation") != item["installation"]:
-                raise HTTPException(409, detail="版本已变化，请重新审核")
+                raise HTTPException(409, detail="版本已变化，请刷新")
         if action == "resume" and (
             not item.get("hasState")
             or request.query_params.get("installation") != item["installation"]
@@ -522,6 +457,7 @@ async def action(request: Request, slot: str, action: str):
             next(
                 (
                     i["alive"]
+                    or (starting and bool(i.get("run")) and i["run"] != item.get("run"))
                     for i in snapshot()["items"]
                     if i["id"] == slot and i["installation"] == item["installation"]
                 ),

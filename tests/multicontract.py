@@ -7,7 +7,6 @@ import socket
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
-from types import SimpleNamespace
 from datetime import datetime, UTC
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,9 +104,10 @@ def experiment(folder):
         )
         book.online = True
         values = {}
-        engine.observer = SimpleNamespace(
-            quotes=book.quotes, wait_quote=book.wait_quote, ui=values.update
-        )
+        engine.quotes = book.quotes
+        engine.wait_quote = book.wait_quote
+        engine.ui = values.update
+        engine.program_path = folder / "program.py"
         script = folder / "program.py"
         script.write_text(
             "def run(engine):\n"
@@ -143,11 +143,7 @@ def experiment(folder):
         assert book.get_tick(a) is None and book.get_tick(b).last_price == 107
         assert all(book.leases[s] != first[s] for s in (a, b))
         assert len(server.market_leases.leases) == 2
-        try:
-            book.get_tick("NO.LOCAL")
-            raise AssertionError("out of scope")
-        except PermissionError:
-            pass
+        assert book.get_tick("NO.LOCAL") is None
         emit("ONE", 109)
         wait(lambda: values.get(a) == 109 and view.get("fault") is None)
         assert book.get_tick(b).last_price == 107

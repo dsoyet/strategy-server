@@ -83,14 +83,14 @@ with TemporaryDirectory() as directory, chdir(directory):
         src = "STRATEGY=dict()\ndef run(engine): pass"
         headers = {"Origin": origin, "X-Strategy": "local"}
         assert client.post(base + "api/source", content=src).status_code == 403
-        good = 'STRATEGY={"name":"Test","gateway":"TEST","symbol":"A.LOCAL","permissions":["market.read"]}\nraise AssertionError()\ndef run(engine): pass'
+        good = 'STRATEGY={"name":"Test","gateway":"TEST","symbol":"A.LOCAL"}\nraise AssertionError()\ndef run(engine): pass'
         assert admin.parse(good, admin.catalog())["name"] == "Test"
         for bad in [
             src,
             good + "!",
             good.replace("TEST", "OTHER"),
             good.replace("A.LOCAL", "B.LOCAL"),
-            good.replace("market.read", "submit"),
+            good.replace('"Test"', '"Test","other":3'),
             good.replace('"Test"', "str(3)"),
         ]:
             assert (
@@ -124,6 +124,7 @@ with TemporaryDirectory() as directory, chdir(directory):
                 dict(
                     id=slot,
                     installation="version1",
+                    legacy=False,
                     strategyVersion=version,
                     state="运行中",
                 )
@@ -160,51 +161,8 @@ with TemporaryDirectory() as directory, chdir(directory):
             server.asyncio.sleep = resumed
             assert client.post(url + "version1", headers=headers).status_code == 200
             server.asyncio.sleep = installed
-            admin.CATALOG.write_text(
-                json.dumps(
-                    dict(
-                        at=time.time(),
-                        gateway="TEST",
-                        symbols=["A.LOCAL"],
-                        state="READY",
-                        declaration=dict(
-                            account="LAB", types=["LIMIT"], sides=["LONG:OPEN"]
-                        ),
-                    )
-                )
-            )
-            info = dict(
-                name="draft",
-                gateway="TEST",
-                symbol="A.LOCAL",
-                permissions=["market.read", "submit"],
-                account="LAB",
-                rules={
-                    "A.LOCAL": dict(
-                        types=["LIMIT"],
-                        sides=["LONG:OPEN"],
-                        max_volume="1",
-                        max_total_volume="2",
-                        limit_range=["1", "2"],
-                    )
-                },
-            )
-            good = (
-                "STRATEGY="
-                + repr(info)
-                + "\nraise AssertionError()\ndef run(engine): pass"
-            )
-            saved = client.post(base + "api/source", content=good, headers=headers)
-            assert saved.status_code == 200, saved.text
-            rows[-1].update(
-                alive=False, state="已停止", requiresReview=True, reviewEnabled=False
-            )
-            assert (
-                client.post(
-                    base + "api/" + saved.json()["id"] + "/start", headers=headers
-                ).status_code
-                == 403
-            )
+            rows[0].update(alive=False, legacy=True)
+            assert client.post(url + "version1", headers=headers).status_code == 409
             assert not list(server.queue.iterdir())
         assert "scenarios.js" not in client.get(base).text
         assert client.get(base + "app.js").status_code == 200

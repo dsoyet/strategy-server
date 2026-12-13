@@ -6,7 +6,7 @@ $target="runtime/deploy/$rev"
 New-Item -ItemType Directory -Force $target | Out-Null
 git archive -o "$target/app.tar" $rev production web/app.js web/index.html web/style.css
 if ($LASTEXITCODE) {throw 'archive'}
-git -C ../trading-server archive -o "../strategy-server/$target/client.tar" b64e314eea2a1faa7bf2e4d305f6cbd321afac1b src/trading_server/bootstrap.py src/trading_server/client.py src/trading_server/strategy_protocol.py
+git -C ../trading-server archive -o "../strategy-server/$target/client.tar" f9aa43770036d07eb88b1ab5d8a03499407d5659 src/trading_server/bootstrap.py src/trading_server/client.py
 if ($LASTEXITCODE) {throw 'client'}
 tar xf "$target/app.tar" -C $target
 tar xf "$target/client.tar" --strip-components=1 -C $target

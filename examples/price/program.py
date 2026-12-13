@@ -6,7 +6,7 @@ def run(engine):
     prices = deque(maxlen=60)
     for tick in engine.quotes():
         prices.append(tick.last_price)
-        accounts = engine.get_all_accounts()
+        accounts = engine.get_all_accounts() or ()
         ready = any(isfinite(a.balance) and isfinite(a.available) for a in accounts)
         engine.ui(
             metrics=[

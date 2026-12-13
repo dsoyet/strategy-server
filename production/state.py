@@ -85,31 +85,3 @@ class Checkpoint:
                 raise RuntimeError("state clear failed") from exc
             self.visible = False
             self.saved_run = None
-
-
-def reconcile(observer, client, previous_run, event):
-    result = client.call("reconcile", previous_run=previous_run)
-    event(
-        f"恢复核对 · 持仓 {result['positions']} · 活动委托 {result['active_orders']} · 成交 {result['trades']} · 待核意图 {result['unsettled']}"
-    )
-    if result["unsettled"] or result["active_orders"]:
-        raise PermissionError("RECOVERY_REQUIRES_REVIEW")
-    # Demand explicit use of authoritative snapshots by the resumed program.
-    missing = {"positions", "orders", "trades"}
-
-    def read(table):
-        response = client.read(table)
-        missing.discard(table)
-        return response
-
-    def checked(method):
-        def invoke(*args, **kwargs):
-            if missing:
-                raise PermissionError("RECOVERY_READ_REQUIRED")
-            return method(*args, **kwargs)
-
-        return invoke
-
-    observer.read = read
-    observer.submit = checked(client.submit)
-    observer.cancel = checked(client.cancel)

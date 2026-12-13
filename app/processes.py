@@ -16,15 +16,9 @@ SCOPE = ["--user"] if SYSTEMD and os.getuid() != 0 else []
 children = {}
 
 
-def launch(rid, paper=False):
+def launch(rid):
     command = [sys.executable, "-B", str(ROOT / "app/worker.py"), rid]
     env = {**os.environ, "STRATEGY_HOME": str(DATA)}
-    env.pop("PAPER_CONTROL", None)
-    if paper:
-        from authorization import control
-        from trading_server.strategy_sim import instance_key
-
-        env["PAPER_RUN_KEY"] = instance_key(control(), rid).hex()
     if SYSTEMD:
         unit = "strategy-" + rid + ".service"
         with db(True) as c:
@@ -42,7 +36,6 @@ def launch(rid, paper=False):
                 "--working-directory=" + str(ROOT),
                 "--setenv=STRATEGY_HOME=" + str(DATA),
                 "--setenv=PYTHONPATH=" + os.environ.get("PYTHONPATH", ""),
-                *(["--setenv=PAPER_RUN_KEY"] if paper else []),
                 *command,
             ],
             check=True,

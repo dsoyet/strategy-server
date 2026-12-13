@@ -1,6 +1,5 @@
 {
   "name": "BTC 价格监控",
   "gateway": "BINANCE_SPOT_LIVE",
-  "symbol": "BTCUSDT_SPOT_BINANCE.GLOBAL",
-  "permissions": ["market.read", "account.read"]
+  "symbol": "BTCUSDT_SPOT_BINANCE.GLOBAL"
 }

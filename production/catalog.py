@@ -52,7 +52,7 @@ try:
             order_types=[],
             trading=False,
             execution_enabled=False,
-            permissions=["market.read", "account.read"],
+            account=None,
         )
         rows[name] = row
         try:
@@ -74,6 +74,9 @@ try:
             ),
             execution_enabled=policy.get("execution_enabled") is True,
             order_types=policy.get("types", []),
+            time_in_force=policy.get("time_in_force"),
+            post_only=policy.get("post_only"),
+            reduce_only=policy.get("reduce_only"),
         )
         if (
             policy
@@ -82,13 +85,7 @@ try:
             and status.get("trading_account")
             and status["state"] == "READY"
         ):
-            row["declaration"] = dict(
-                kind=status["kind"],
-                account=status["trading_account"],
-                types=policy["types"],
-                sides=policy["sides"],
-            )
-            row["permissions"] += ["position.read", "order.read", "trade.read"]
+            row["account"] = status["trading_account"]
             if (
                 row["execution_enabled"]
                 and not server["readonly"]
@@ -96,7 +93,6 @@ try:
                 and status.get("trading_enabled", True)
             ):
                 row["trading"] = True
-                row["permissions"] += ["submit", "cancel"]
     publish_status(
         server["rpc_active"], states, switches.pop() if len(switches) == 1 else None
     )
