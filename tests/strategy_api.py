@@ -49,7 +49,13 @@ with patch(
     "production.channel.request", return_value=dict(vt_orderid="TEST.123")
 ) as wire:
     for source in examples:
-        parse(source, dict(gateway="TEST", symbols=symbols))
+        info = parse(source, dict(gateway="TEST", symbols=symbols))
+        assert (
+            info.get("kind", "长期")
+            == {"一次挂单": "一次性", "行情观察": "组合", "条件买入": "长期"}[
+                info["name"]
+            ]
+        )
         ns = {}
         exec(source, ns)
         ns["run"](engine)

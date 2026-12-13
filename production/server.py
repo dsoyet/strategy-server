@@ -254,6 +254,12 @@ def snapshot():
             alive and data.get("run") != status.get("InvocationID")
         ):
             data = {}
+        # Filter live feed warnings only in the view, including older saved snapshots.
+        fault = data.get("fault") or ""
+        if not alive and (
+            fault.partition(" · ")[0] in ("等待有效行情", "行情过期", "连接或租约中断")
+        ):
+            data.pop("fault")
         old = time.time() - data.get("heartbeat", 0) > 8
         if alive and old:
             data = dict(fault="等待进程心跳", rpc=False)
@@ -283,9 +289,10 @@ def snapshot():
                         "symbol",
                         "symbols",
                         "stale_seconds",
+                        "kind",
                     }
                 ),
-                kind="长期",
+                kind=manifest.get("kind", "长期"),
                 age=mode + " · " + manifest["version"][:8],
                 state=stage,
                 alive=alive,

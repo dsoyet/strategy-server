@@ -137,6 +137,17 @@ with sync_playwright() as pw:
             log="",
             installation="v1",
         )
+        kinds = ("一次性", "长期", "组合")
+        items = [
+            item | dict(id=str(i), kind=k, name=k + "测试") for i, k in enumerate(kinds)
+        ]
+        live[0].send(json.dumps({"items": items}))
+        for kind in kinds:
+            page.get_by_role("button", name=kind, exact=True).click()
+            expect(page.locator("a.card")).to_have_count(1)
+            expect(page.locator("a.card h3")).to_have_text(kind + "测试")
+        page.get_by_role("button", name="全部", exact=True).click()
+        expect(page.locator("a.card")).to_have_count(3)
         live[0].send(json.dumps({"items": [item]}))
         page.get_by_text("追踪", exact=True).click()
         expect(page.get_by_text("启动策略", exact=True)).to_be_visible()

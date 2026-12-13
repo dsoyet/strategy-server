@@ -37,11 +37,13 @@ def validate(info, source, gateway):
         or not required <= info.keys()
         or info.keys()
         - required
-        - {"symbol", "symbols", "stale_seconds"}
+        - {"symbol", "symbols", "stale_seconds", "kind"}
     ):
         raise ValueError("manifest fields")
     if not isinstance(info["name"], str) or not 1 <= len(info["name"].strip()) <= 40:
         raise ValueError("name")
+    if info.get("kind", "长期") not in ("一次性", "长期", "组合"):
+        raise ValueError("kind 只能是一次性、长期或组合")
     symbols = info.get("symbols", [info.get("symbol")])
     if (
         info["gateway"] != gateway

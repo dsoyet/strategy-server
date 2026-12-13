@@ -91,6 +91,8 @@ with TemporaryDirectory() as directory, chdir(directory):
             good.replace("TEST", "OTHER"),
             good.replace("A.LOCAL", "B.LOCAL"),
             good.replace('"Test"', '"Test","other":3'),
+            good.replace('"Test"', '"Test","kind":"日内"'),
+            good.replace('"Test"', '"Test","kind":null'),
             good.replace('"Test"', "str(3)"),
         ]:
             assert (
@@ -109,6 +111,56 @@ with TemporaryDirectory() as directory, chdir(directory):
         )
         from types import SimpleNamespace
         from unittest.mock import patch
+
+        # Use a real saved view, with a simulated systemd unit and installation link.
+        folder = Path(directory) / "sample"
+        folder.mkdir()
+        (folder / "program.py").write_text(good)
+        view = folder / "view.json"
+        warning = "等待有效行情 · A.LOCAL"
+        saved = dict(
+            installation="sample",
+            run="run",
+            heartbeat=time.time(),
+            result="正常结束",
+            events=[["12:00", warning]],
+            fault=warning,
+        )
+        view.write_text(json.dumps(saved))
+        with (
+            patch.object(server, "state", Path(directory)),
+            patch.object(Path, "is_symlink", lambda path: path == folder),
+            patch.object(os, "O_NOFOLLOW", 0, create=True),
+            patch.object(os, "O_NONBLOCK", 0, create=True),
+            patch.object(server.subprocess, "check_output") as systemd,
+        ):
+            unit = "Id=strategy-run@sample.service\nInvocationID=run\nActiveState="
+            systemd.return_value = unit + "inactive"
+            for kind in (None, "一次性", "组合", "长期"):
+                meta = admin.parse(good, admin.catalog())
+                if kind:
+                    meta["kind"] = kind
+                (folder / "manifest.json").write_text(
+                    json.dumps(dict(meta, version="v"))
+                )
+                (row,) = server.snapshot()["items"]
+                assert row["kind"] == (kind or "长期") and not row["legacy"]
+                assert "fault" not in row and row["events"] == saved["events"]
+            systemd.return_value = unit + "active"
+            assert server.snapshot()["items"][0]["fault"] == warning
+            systemd.return_value = unit + "failed"
+            for fault in (
+                "连接或租约中断",
+                "行情过期 · A.LOCAL",
+                "策略脚本异常",
+                "交易错误",
+            ):
+                view.write_text(json.dumps(dict(saved, fault=fault, result="异常退出")))
+                (row,) = server.snapshot()["items"]
+                assert row["result"] == "异常退出"
+                assert row.get("fault") == (
+                    fault if fault in ("策略脚本异常", "交易错误") else None
+                )
 
         server.queue = Path(directory) / "inbox"
         server.queue.mkdir()

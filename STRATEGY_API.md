@@ -8,7 +8,7 @@
 
 ## 文件和生命周期
 
-顶层唯一字面量字典 STRATEGY，name 为 1–40 字符，gateway 为区域内实际名称。初始行情填 symbol 或非空、不重复的 symbols 列表。可选 stale_seconds 为初始合约到正整数秒数的字典，默认 3。保存静态检查语法与目录，不执行代码。参数直接写在源码，停止后编辑保存，下次启动生效。单个进程使用一个路由网关，可操作该网关其他合约。每次启动调用一次同步 run(engine)，返回即结束。停止时 engine.stopping 被置位，长循环应主动退出。停止、退出或重启都不会自动撤单、平仓或重发指令。不要在模块加载时交易。
+顶层唯一字面量字典 STRATEGY，name 为 1–40 字符，gateway 为区域内实际名称。可选 `kind` 只能填「一次性」「长期」「组合」，省略时显示为「长期」。分类仅用于展示和筛选，退出时机仍由 `run` 决定。初始行情填 symbol 或非空、不重复的 symbols 列表。可选 stale_seconds 为初始合约到正整数秒数的字典，默认 3。保存静态检查语法与目录，不执行代码。参数直接写在源码，停止后编辑保存，下次启动生效。单个进程使用一个路由网关，可操作该网关其他合约。每次启动调用一次同步 run(engine)，返回即结束。停止时 engine.stopping 被置位，长循环应主动退出。停止、退出或重启都不会自动撤单、平仓或重发指令。不要在模块加载时交易。
 
 ## ScriptTrader
 
@@ -45,7 +45,7 @@ TEST、ONE.LOCAL 和价格数量均为离线测试数据。生成正式策略前
 ### 一次性限价买入
 
 ```python
-STRATEGY = {"name": "一次挂单", "gateway": "TEST", "symbol": "ONE.LOCAL"}
+STRATEGY = {"name": "一次挂单", "kind": "一次性", "gateway": "TEST", "symbol": "ONE.LOCAL"}
 
 def run(engine):
     engine.event(engine.buy(STRATEGY["symbol"], 10, 1))
@@ -56,7 +56,7 @@ def run(engine):
 ```python
 from time import monotonic
 
-STRATEGY = {"name": "行情观察", "gateway": "TEST", "symbols": ["ONE.LOCAL", "TWO.LOCAL"]}
+STRATEGY = {"name": "行情观察", "kind": "组合", "gateway": "TEST", "symbols": ["ONE.LOCAL", "TWO.LOCAL"]}
 
 def run(engine):
     lines = {s: [] for s in STRATEGY["symbols"]}
