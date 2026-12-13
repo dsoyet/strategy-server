@@ -12,6 +12,15 @@
 
 ## 给生成代码的 AI
 
+优先调用目标区域现有 Trading MCP 的只读工具 `get_strategy_capabilities`。无参数或只给 `gateway` 时仅返回网关摘要，不列合约。按以下顺序取值。
+
+- 先调用 `get_strategy_capabilities()`，在 `gateways` 中选择实际网关。读取该条的 `gateway`、`kind`、`account`、`state`、`execution_enabled`、`trading`、`permissions`、`order_types` 和 `sides`。把允许的 `order_types` 子集写入规则的 `types`，`sides` 按「方向:开平」完整匹配。权限是可申请范围，调用不授予任何交易权。
+- 再调用 `get_strategy_capabilities(gateway=网关名, search=合约名称或代码)`。名称和 vt_symbol 支持不区分大小写的包含匹配，QMT 也可按完整证券代码解析。默认 limit=20，范围 1–200。需要续页时保持筛选条件不变，传入上页 next_cursor 作为 cursor。从 items 中确认唯一目标，原样使用该网关的 vt_symbol，要求 valid_strategy_symbol=true。多条匹配时不得擅自选第一条。
+- `price_tick` 为价格步长，`quantity_step` 为数量步长，`minimum_quantity` 为能核实的最小报单量，数值为十进制字符串。null 表示无法核实，不得由最小量猜步长。QMT 和 CTP 的整数单位不保证符合交易所整手或最低数量限制。Binance 的 LOT_SIZE 适用于限价单，不能推断 MARKET_LOT_SIZE。未知规则须另行核实。
+- 请求失败、目标网关列入 failures、账户未核实或网关未就绪时不生成实盘程序。要求 execution_enabled 和 trading 均为 true，state 为 READY，且声明只包含返回的权限。MCP 读取交易端快照，刚解析的合约可能要等 Web 目录刷新后才能保存。
+
+没有 MCP 时使用 Web 区域目录。
+
 1. 在目标区域使用本人登录的「新建策略 → 区域能力」或同源 GET /strategy/api/capabilities。返回 JSON。按目标网关读取 gateways[网关名]，顶层兼容字段只代表默认网关。每个实例只选同区域一个网关，所有标识和权限必须取自同一条记录。gateway 是声明值，symbols 为真实 vt_symbol 列表，accounts 为当前可见快照的 accountid 列表，state 是上游状态，at 为 Unix 秒，execution_enabled 是策略执行开关，order_types 是适配器能力，trading 和 permissions 反映本次快照的可用性。仅当 execution_enabled 和 trading 均为 true、state 为 READY、declaration 存在且目标合约在 symbols 内，才生成实盘委托逻辑。401 需登录，503 表示目录不可用。目录约三分钟刷新，超过十分钟拒绝。只代表当前接入范围，不保证实时可交易。两个区域分别查询。
 2. 无法访问时请用户提供该区域返回的网关、目标合约和允许权限。无需密码、Cookie、证书或账户余额。不要猜测、拼接或照搬示例标识。找不到目标就说明缺少什么。账户快照 ID 不能推导交易账户。实验环境须另外取得测试服务实际返回的交易账户、网关能力、合约精度和本次批准范围。trading 为 false 或 order_types 为空时默认只生成只读程序。仅用户明确要求交易草稿或隔离测试时按下文处理。
 3. 信息齐全时输出一个完整 Python 源文件，替换所有示例标识。无需附加 JSON、安装命令、HTML、JavaScript 或用户手动拼接的片段。优先最小权限。仅当用户明确要求交易时申请报撤权限。提示授权后可能真实成交。不要将 LAB 示例直接用作实盘策略。
@@ -148,7 +157,7 @@ def run(engine):
 
 ## 交易声明和授权流程
 
-1. 先查询区域能力。declaration.account 是当时可核验的交易账户标识，区别于 accounts 快照列表。declaration.kind、types、sides 是声明可选范围。缺失、过期或网关未就绪时不生成交易声明。trading=false 时不要生成实盘程序。普通只读程序不填 account 和 rules。
+1. 先查询区域能力。使用 MCP 网关摘要的 account、order_types、sides，或使用 Web 目录的 declaration。Web 的 declaration.account 是当时可核验的交易账户标识，区别于 accounts 快照列表。declaration.kind、types、sides 是声明可选范围。缺失、过期或网关未就绪时不生成交易声明。trading=false 时不要生成实盘程序。普通只读程序不填 account 和 rules。
 2. 单文件 STRATEGY 增加 account、permissions 和按合约定义的 rules。仅申请使用的读取权限。允许撤销自身委托时须同时声明 cancel 和 submit。每笔数量和累计上限按合约声明，无统一额度。示例 9 展示完整结构。
 3. 保存后在详情点「审核并运行」。运行器注册源码及本次公钥，最多等待 10 分钟。复用当前登录会话，核对源码、实例、依赖、账户、合约与风险范围，填写正整数分钟，点「授权并运行」。Trading Server 核验后脚本才执行。在详情可撤销授权。拒绝、过期、主动撤权、失联均停止相关操作，不自动撤单或平仓。
 4. 每次全新启动、修改源码、恢复运行都需新授权。恢复时另需 position.read、order.read、trade.read，按自定义状态章节重新核实真实持仓、活动委托、成交和历史未决意图。未确认结果不得自动重发。
